@@ -23,7 +23,9 @@ import (
 	"crypto/elliptic"
 	cryptorand "crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -1104,20 +1106,33 @@ func TestBuildDerivedJKSSecretThreadCACert(t *testing.T) {
 	})
 }
 
-// sec1ECPrivateKeyPEM generates an ECDSA P-256 key and encodes it in the
-// traditional SEC1 "EC PRIVATE KEY" PEM format used for EC keys — one of the
-// private key formats the PEM material validation must accept.
-func sec1ECPrivateKeyPEM(t *testing.T) []byte {
+// sec1ECCertAndKeyPEM generates a self-signed ECDSA P-256 certificate and its
+// SEC1 "EC PRIVATE KEY" PEM encoding — a matching pair that the preflight must
+// accept (the key and certificate must correspond, not merely both parse).
+func sec1ECCertAndKeyPEM(t *testing.T) ([]byte, []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), cryptorand.Reader)
 	if err != nil {
 		t.Fatalf("failed to generate EC key: %v", err)
 	}
-	der, err := x509.MarshalECPrivateKey(key)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "ec-test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	certDER, err := x509.CreateCertificate(cryptorand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("failed to create EC certificate: %v", err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
 	if err != nil {
 		t.Fatalf("failed to marshal EC key: %v", err)
 	}
-	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER}),
+		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
 }
 
 // TestHasPEMTLSSecretKeys covers the TLS-secret detection used by the user
@@ -1223,12 +1238,12 @@ func TestValidateUserTLSSecret(t *testing.T) {
 			secret:   &corev1.Secret{Data: realPEMWithCA},
 		},
 		{
-			name:     "valid PEM secret with a SEC1 EC private key passes",
+			name:     "valid PEM secret with a SEC1 EC certificate and key passes",
 			instance: newInstance("user-tls"),
-			secret: &corev1.Secret{Data: map[string][]byte{
-				"tls.crt": realCertPEM,
-				"tls.key": sec1ECPrivateKeyPEM(t),
-			}},
+			secret: func() *corev1.Secret {
+				cert, key := sec1ECCertAndKeyPEM(t)
+				return &corev1.Secret{Data: map[string][]byte{"tls.crt": cert, "tls.key": key}}
+			}(),
 		},
 		{
 			name:         "PEM secret with empty tls.key is invalid",
@@ -1440,7 +1455,41 @@ func TestEnsureDerivedJKSSecret(t *testing.T) {
 		}
 	})
 
-	t.Run("regenerates when the user secret resourceVersion changes", func(t *testing.T) {
+	t.Run("does not regenerate on a metadata-only user secret change", func(t *testing.T) {
+		inst := newInstance()
+		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(inst).Build()
+		reconciler := &StrimziSchemaRegistryReconciler{Client: client, Scheme: scheme}
+		userSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "user-tls", Namespace: "default", ResourceVersion: "100"},
+			Data:       realPEMSecretData(t),
+		}
+		if err := reconciler.ensureDerivedJKSSecret(context.Background(), inst, userSecret, logr.Logger{}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		before := &corev1.Secret{}
+		if err := client.Get(context.Background(), derivedName, before); err != nil {
+			t.Fatalf("derived secret not created: %v", err)
+		}
+
+		metadataOnly := userSecret.DeepCopy()
+		metadataOnly.ResourceVersion = "200"
+		metadataOnly.Labels = map[string]string{"example.com/reconciled": "true"}
+		if err := reconciler.ensureDerivedJKSSecret(context.Background(), inst, metadataOnly, logr.Logger{}); err != nil {
+			t.Fatalf("unexpected error after metadata-only update: %v", err)
+		}
+		after := &corev1.Secret{}
+		if err := client.Get(context.Background(), derivedName, after); err != nil {
+			t.Fatalf("derived secret disappeared: %v", err)
+		}
+		if after.Annotations[userSecretVersionKey] != "100" {
+			t.Errorf("expected a metadata-only change to keep the recorded user version %q, got %q", "100", after.Annotations[userSecretVersionKey])
+		}
+		if after.ResourceVersion != before.ResourceVersion {
+			t.Error("expected a metadata-only user secret change to leave the derived secret untouched")
+		}
+	})
+
+	t.Run("regenerates when the user secret data changes", func(t *testing.T) {
 		inst := newInstance()
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(inst).Build()
 		reconciler := &StrimziSchemaRegistryReconciler{Client: client, Scheme: scheme}
@@ -1458,6 +1507,7 @@ func TestEnsureDerivedJKSSecret(t *testing.T) {
 
 		rotated := userSecret.DeepCopy()
 		rotated.ResourceVersion = "200"
+		rotated.Data = realPEMSecretData(t)
 		if err := reconciler.ensureDerivedJKSSecret(context.Background(), inst, rotated, logr.Logger{}); err != nil {
 			t.Fatalf("unexpected error after rotation: %v", err)
 		}

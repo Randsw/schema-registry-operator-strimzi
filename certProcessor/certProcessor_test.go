@@ -1854,3 +1854,85 @@ func TestKeystoreCertExpiry_StructurallyValidNonJKS(t *testing.T) {
 		t.Fatal("expected an error for PEM bytes that are not a JKS keystore, got nil")
 	}
 }
+
+func TestValidatePEMCertificateChain(t *testing.T) {
+	ca, err := testutil.GenerateTestCA()
+	if err != nil {
+		t.Fatalf("failed to generate CA: %v", err)
+	}
+	user, err := testutil.GenerateTestUserCert(ca, "password")
+	if err != nil {
+		t.Fatalf("failed to generate user certificate: %v", err)
+	}
+
+	if err := ValidatePEMCertificateChain(user.UserCertPEM, user.UserKeyPEM, ca.CACertPEM); err != nil {
+		t.Fatalf("expected a matching certificate/key/CA chain to validate, got %v", err)
+	}
+
+	other, err := testutil.GenerateTestUserCert(ca, "password")
+	if err != nil {
+		t.Fatalf("failed to generate second user certificate: %v", err)
+	}
+	if err := ValidatePEMCertificateChain(user.UserCertPEM, other.UserKeyPEM, ca.CACertPEM); err == nil ||
+		!strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("expected a mismatched key to fail preflight, got %v", err)
+	}
+
+	otherCA, err := testutil.GenerateTestCA()
+	if err != nil {
+		t.Fatalf("failed to generate second CA: %v", err)
+	}
+	if err := ValidatePEMCertificateChain(user.UserCertPEM, user.UserKeyPEM, otherCA.CACertPEM); err == nil ||
+		!strings.Contains(err.Error(), "chain") {
+		t.Fatalf("expected an unrelated CA chain to fail preflight, got %v", err)
+	}
+
+	_, edKey, err := ed25519.GenerateKey(cryptorand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate Ed25519 key: %v", err)
+	}
+	edDER, err := x509.MarshalPKCS8PrivateKey(edKey)
+	if err != nil {
+		t.Fatalf("failed to marshal Ed25519 key: %v", err)
+	}
+	edPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: edDER})
+	if err := ValidatePEMCertificateChain(user.UserCertPEM, string(edPEM), ca.CACertPEM); err == nil ||
+		!strings.Contains(err.Error(), "RSA or ECDSA") {
+		t.Fatalf("expected Ed25519 to be rejected consistently with the conversion, got %v", err)
+	}
+}
+
+func TestOrderedPEMChainDeduplicatesAndOrders(t *testing.T) {
+	ca, err := testutil.GenerateTestCA()
+	if err != nil {
+		t.Fatalf("failed to generate CA: %v", err)
+	}
+	user, err := testutil.GenerateTestUserCert(ca, "password")
+	if err != nil {
+		t.Fatalf("failed to generate user certificate: %v", err)
+	}
+	certs, err := StringToCertificates(user.UserCertPEM)
+	if err != nil {
+		t.Fatalf("failed to parse user certificate: %v", err)
+	}
+	caCerts, err := StringToCertificates(ca.CACertPEM)
+	if err != nil {
+		t.Fatalf("failed to parse CA certificate: %v", err)
+	}
+	// Put the same root in both tls.crt extras and ca.crt; the union must
+	// contain it once and still order leaf -> root (M-10).
+	extras := append(append([]*x509.Certificate{}, certs[1:]...), caCerts...)
+	chain, err := orderedPEMChain(certs[0], extras, caCerts)
+	if err != nil {
+		t.Fatalf("unexpected chain error: %v", err)
+	}
+	if len(chain) != 2 {
+		t.Fatalf("expected a deduplicated leaf+root chain of length 2, got %d", len(chain))
+	}
+	if !bytes.Equal(chain[0].Raw, certs[0].Raw) {
+		t.Error("expected the leaf to be first in the ordered chain")
+	}
+	if !bytes.Equal(chain[1].Raw, caCerts[0].Raw) {
+		t.Error("expected the root to be last in the ordered chain")
+	}
+}

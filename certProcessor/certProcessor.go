@@ -263,6 +263,84 @@ func buildCertChain(leaf *x509.Certificate, pool []*x509.Certificate) ([]*x509.C
 // When no certificate matches the key it returns the same error the openssl
 // pipeline produced, so a mismatched key and certificate still fails the
 // call instead of producing a broken keystore.
+// dedupeCertificates removes exact duplicates (same DER) while preserving the
+// first occurrence order. It lets the PEM conversion treat tls.crt extras and
+// ca.crt as one issuer pool without duplicating a certificate that appears in
+// both.
+func dedupeCertificates(certs []*x509.Certificate) []*x509.Certificate {
+	seen := make(map[string]struct{}, len(certs))
+	out := make([]*x509.Certificate, 0, len(certs))
+	for _, cert := range certs {
+		key := string(cert.Raw)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, cert)
+	}
+	return out
+}
+
+// orderedPEMChain builds one ordered, deduplicated chain from the leaf, the
+// extra certificates found in tls.crt, and the optional ca.crt bundle. A leaf
+// with no issuer candidates keeps the historical leaf-only result (ca.crt is
+// optional); once any candidate exists, an incomplete or ambiguous chain is an
+// error so a broken bundle fails during preflight/conversion instead of
+// producing a keystore clients cannot validate (M-9/M-10).
+func orderedPEMChain(leaf *x509.Certificate, extras, caCerts []*x509.Certificate) ([]*x509.Certificate, error) {
+	pool := dedupeCertificates(append(append([]*x509.Certificate{}, extras...), caCerts...))
+	filtered := make([]*x509.Certificate, 0, len(pool))
+	for _, cert := range pool {
+		if bytes.Equal(cert.Raw, leaf.Raw) {
+			continue
+		}
+		filtered = append(filtered, cert)
+	}
+	if isSelfSigned(leaf) {
+		return []*x509.Certificate{leaf}, nil
+	}
+	if len(filtered) == 0 {
+		return []*x509.Certificate{leaf}, nil
+	}
+	chain, err := buildCertChain(leaf, filtered)
+	if err != nil {
+		return nil, err
+	}
+	return dedupeCertificates(chain), nil
+}
+
+// ValidatePEMCertificateChain runs the same parsing, key-match and chain
+// validation the PEM-to-JKS conversion applies, without encoding a keystore.
+// The controller uses it as InvalidTLSSecret preflight so mismatched keys and
+// broken CA chains surface on the CR instead of a generic reconcile error
+// (M-9). Ed25519 keys are rejected here exactly like StringToPrivateKey, so
+// validation and conversion cannot disagree (M-11).
+func ValidatePEMCertificateChain(certPEM, keyPEM, caPEM string) error {
+	certs, err := StringToCertificates(certPEM)
+	if err != nil {
+		return fmt.Errorf("invalid tls.crt: %w", err)
+	}
+	key, err := StringToPrivateKey(keyPEM)
+	if err != nil {
+		return fmt.Errorf("invalid tls.key: %w", err)
+	}
+	leaf, extras, err := selectLeafForKey(certs, key)
+	if err != nil {
+		return fmt.Errorf("tls.key does not match any certificate in tls.crt: %w", err)
+	}
+	var caCerts []*x509.Certificate
+	if strings.TrimSpace(caPEM) != "" {
+		caCerts, err = StringToCertificates(caPEM)
+		if err != nil {
+			return fmt.Errorf("invalid issuing CA certificate (ca.crt): %w", err)
+		}
+	}
+	if _, err := orderedPEMChain(leaf, extras, caCerts); err != nil {
+		return fmt.Errorf("invalid tls.crt/ca.crt chain: %w", err)
+	}
+	return nil
+}
+
 func selectLeafForKey(certs []*x509.Certificate, key crypto.Signer) (*x509.Certificate, []*x509.Certificate, error) {
 	for i, cert := range certs {
 		if publicKeyMatches(cert.PublicKey, key.Public()) {
@@ -301,14 +379,10 @@ func (cp *CertProcessor) keystoreFromPEM(ctx context.Context, certPEM string, ke
 		return nil, err
 	}
 
-	chain := append([]*x509.Certificate{leaf}, extras...)
-	if len(caCerts) > 0 {
-		issuers, err := buildCertChain(leaf, caCerts)
-		if err != nil {
-			cp.log.Error(err, "Failed to build the certificate chain from the issuing CA certificate")
-			return nil, err
-		}
-		chain = append(chain, issuers[1:]...)
+	chain, err := orderedPEMChain(leaf, extras, caCerts)
+	if err != nil {
+		cp.log.Error(err, "Failed to build the certificate chain from tls.crt and ca.crt")
+		return nil, err
 	}
 
 	// Honour caller cancellation before the JKS encoding runs (B5).
