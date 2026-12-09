@@ -6,7 +6,10 @@
 *.dylib
 bin
 testbin/*
-docs
+# Generated docs and local plans are not committed. The audit-remediation
+# runbooks are reviewed operational procedure and are the documented exception.
+docs/*
+!docs/audit-remediation/
 
 # Test binary, build with `go test -c`
 *.test
@@ -29,3 +32,8 @@ docs
 .pytest_cache
 
 plans/
+
+# Local Phase 0 audit output (inventory, baselines, topic backups). These may
+# contain sensitive cluster metadata and must never be committed.
+phase0-inventory/
+phase0-baseline/
