@@ -122,9 +122,10 @@ func TestReconcileAppliesSpecChangeBeforeRotationRollout(t *testing.T) {
 	}
 	tlsSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        inst.Name + tlsSecretSuffix,
-			Namespace:   inst.Namespace,
-			Annotations: map[string]string{CAVersionKey: "1000"},
+			Name:            inst.Name + tlsSecretSuffix,
+			Namespace:       inst.Namespace,
+			Annotations:     map[string]string{CAVersionKey: "1000"},
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{

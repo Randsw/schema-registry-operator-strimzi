@@ -279,7 +279,11 @@ func TestHandleUserTLSSecretRotation(t *testing.T) {
 
 	newDeployment := func(tlsVersion string) *apps.Deployment {
 		dep := &apps.Deployment{
-			ObjectMeta: metav1.ObjectMeta{Name: "test-sr-deploy", Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            "test-sr-deploy",
+				Namespace:       "default",
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(newTestInstance())},
+			},
 			Spec: apps.DeploymentSpec{
 				Template: corev1.PodTemplateSpec{
 					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "test", Image: "image:tag"}}},
@@ -1533,7 +1537,11 @@ func newRestAPITLSDeployment(mountSecretName string) *apps.Deployment {
 		}}
 	}
 	return &apps.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-sr-deploy", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "test-sr-deploy",
+			Namespace:       "default",
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(newTestInstance())},
+		},
 		Spec: apps.DeploymentSpec{
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{

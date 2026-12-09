@@ -24,6 +24,7 @@ import (
 
 	"github.com/go-logr/logr"
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
+	certprocessor "github.com/randsw/schema-registry-operator-strimzi/certProcessor"
 	"github.com/randsw/schema-registry-operator-strimzi/internal/testutil"
 	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
 	apps "k8s.io/api/apps/v1"
@@ -88,7 +89,7 @@ func TestRollDeploymentForSecretVersion(t *testing.T) {
 	newClient := func(dep *apps.Deployment) client.Client {
 		builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(inst)
 		if dep != nil {
-			builder = builder.WithObjects(dep)
+			builder = builder.WithObjects(ownForTest(inst, dep))
 		}
 		return builder.Build()
 	}
@@ -201,6 +202,15 @@ func TestHandleMTLSSecretRotationAnnotationRollout(t *testing.T) {
 			},
 		}
 	}
+	cp := certprocessor.NewCertProcessor(logr.Logger{})
+	truststore, truststorePassword, err := cp.CreateTruststore(context.Background(), ca.CACertPEM, "")
+	if err != nil {
+		t.Fatalf("failed to generate truststore: %v", err)
+	}
+	keystore, keystorePassword, err := cp.CreateKeystore(context.Background(), ca.CACertPEM, user.UserCertPEM, user.UserKeyPEM, "", user.Password)
+	if err != nil {
+		t.Fatalf("failed to generate keystore: %v", err)
+	}
 	// An up-to-date -jks secret: its change markers match the cluster CA and
 	// user secret versions, so the handler's secret-churn detection reports
 	// no change and the rollout decision must come from the annotation.
@@ -214,15 +224,21 @@ func TestHandleMTLSSecretRotationAnnotationRollout(t *testing.T) {
 					CAVersionKey:   "1000",
 					userVersionKey: "2000",
 				},
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Type: corev1.SecretTypeOpaque,
-			Data: map[string][]byte{"truststore.jks": []byte("stub")},
+			Data: map[string][]byte{
+				"truststore.jks":      truststore,
+				"truststore_password": []byte(truststorePassword),
+				"keystore.jks":        keystore,
+				"keystore_password":   []byte(keystorePassword),
+			},
 		}
 	}
 	newClient := func(userVersion string, depAnnotations map[string]string) *StrimziSchemaRegistryReconciler {
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithObjects(inst, clusterCASecret.DeepCopy(), newUserSecret(userVersion), newJKSSecret(),
-				newAnnotationRolloutDeployment(depName.Name, depName.Namespace, depAnnotations)).
+				ownForTest(inst, newAnnotationRolloutDeployment(depName.Name, depName.Namespace, depAnnotations))).
 			Build()
 		return &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
 	}
@@ -312,7 +328,7 @@ func TestHandleSecretRotationResolveAuthError(t *testing.T) {
 
 	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(inst, user,
-			newAnnotationRolloutDeployment(depName.Name, depName.Namespace, nil)).
+			ownForTest(inst, newAnnotationRolloutDeployment(depName.Name, depName.Namespace, nil))).
 		Build()
 	r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
 
@@ -352,6 +368,7 @@ func TestHandleMTLSSecretRotationGetErrors(t *testing.T) {
 			Name:            inst.Name + jksSecretSuffix,
 			Namespace:       inst.Namespace,
 			ResourceVersion: "3000",
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 		},
 	}
 	userSecret := &corev1.Secret{
@@ -464,7 +481,7 @@ func TestRollDeploymentForSecretVersion_UpdateError(t *testing.T) {
 	injected := errors.New("injected deployment update conflict")
 
 	c := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(inst, newAnnotationRolloutDeployment(depName.Name, depName.Namespace, map[string]string{jksVersionKey: "2999"})).
+		WithObjects(inst, ownForTest(inst, newAnnotationRolloutDeployment(depName.Name, depName.Namespace, map[string]string{jksVersionKey: "2999"}))).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 				if _, ok := obj.(*apps.Deployment); ok {

@@ -500,9 +500,10 @@ func TestUpdateExistingDeploymentAppliesCRReplicas(t *testing.T) {
 
 	dep := &apps.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        inst.Name + deploySuffix,
-			Namespace:   inst.Namespace,
-			Annotations: map[string]string{keyPrefix + "/specHash": "stale-hash"},
+			Name:            inst.Name + deploySuffix,
+			Namespace:       inst.Namespace,
+			Annotations:     map[string]string{keyPrefix + "/specHash": "stale-hash"},
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 		},
 		Spec: apps.DeploymentSpec{
 			// Operator-created deployments carry the stable identity selector
@@ -657,9 +658,10 @@ func TestUpdateExistingDeploymentRecreatesLegacySelector(t *testing.T) {
 	newDeployment := func(selector map[string]string, hash string) *apps.Deployment {
 		return &apps.Deployment{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:        inst.Name + deploySuffix,
-				Namespace:   inst.Namespace,
-				Annotations: map[string]string{keyPrefix + "/specHash": hash},
+				Name:            inst.Name + deploySuffix,
+				Namespace:       inst.Namespace,
+				Annotations:     map[string]string{keyPrefix + "/specHash": hash},
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Spec: apps.DeploymentSpec{
 				Selector: &metav1.LabelSelector{MatchLabels: selector},
@@ -776,10 +778,11 @@ func TestUpdateExistingDeploymentRecreatesLegacySelector(t *testing.T) {
 }
 
 // TestCRDManifestSchemaContracts guards the CRD contracts the operator relies
-// on: the generated CRD must expose spec.replicas with the kubebuilder
-// validation (optional, default 1, minimum 1 — B20) and the spec.heapopts
-// pattern marker (F7). Reading the generated manifest keeps the regeneration
-// step honest — dropping the markers from the type would fail here.
+// on: the generated CRD must expose spec.replicas as optional with no default
+// (H-1: an omitted value means "unpinned", so manual scaling survives) and
+// the spec.heapopts pattern marker (F7). Reading the generated manifest keeps
+// the regeneration step honest — dropping the markers from the type would fail
+// here.
 //
 // The manifest is parsed once and the two contracts are asserted as subtests.
 // The heap-opts pattern is only checked for presence: controller-gen compiles
@@ -798,7 +801,7 @@ func TestCRDManifestSchemaContracts(t *testing.T) {
 		t.Fatalf("failed to parse the generated CRD: %v", err)
 	}
 
-	t.Run("spec.replicas defaults to one and rejects zero", func(t *testing.T) {
+	t.Run("spec.replicas is optional and has no CRD default", func(t *testing.T) {
 		replicas, err := crdSpecProperty(crd, "replicas")
 		if err != nil {
 			t.Fatalf("spec.replicas missing from the generated CRD: %v", err)
@@ -807,8 +810,8 @@ func TestCRDManifestSchemaContracts(t *testing.T) {
 		if got := replicas["type"]; got != "integer" {
 			t.Errorf("expected spec.replicas type integer, got %v", got)
 		}
-		if got := replicas["default"]; got != float64(1) {
-			t.Errorf("expected spec.replicas default 1, got %v", got)
+		if got, ok := replicas["default"]; ok {
+			t.Errorf("expected spec.replicas to have no CRD default (an omitted value must stay unpinned so manual scaling survives), got %v", got)
 		}
 		minimum, ok := replicas["minimum"].(float64)
 		if !ok || minimum != 1 {
@@ -892,6 +895,7 @@ func newTestInstance() *strimziregistryoperatorv1beta1.StrimziSchemaRegistry {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-sr",
 			Namespace: "default",
+			UID:       "test-uid",
 		},
 		Spec: strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec{
 			Listener:           "tls",
@@ -1501,7 +1505,11 @@ func TestHandleTLSCertExpiryRenewsOnCAChange(t *testing.T) {
 	// deployment: the annotation-driven rollout check is then a no-op until
 	// the secret is renewed (a new ResourceVersion).
 	deployment := &apps.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: inst.Name + deploySuffix, Namespace: inst.Namespace},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            inst.Name + deploySuffix,
+			Namespace:       inst.Namespace,
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
+		},
 		Spec: apps.DeploymentSpec{
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{tlsVersionKey: "2000"}},
@@ -1517,6 +1525,7 @@ func TestHandleTLSCertExpiryRenewsOnCAChange(t *testing.T) {
 				Namespace:       inst.Namespace,
 				ResourceVersion: "2000",
 				Annotations:     map[string]string{CAVersionKey: "999"},
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: map[string][]byte{
@@ -3247,6 +3256,7 @@ func TestReconcileNetworkPolicyPreservesAnnotations(t *testing.T) {
 			Annotations: map[string]string{
 				"example.com/owner": "platform-team",
 			},
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 		},
 		// A stale spec (no egress rules) so the update path runs.
 		Spec: networkingv1.NetworkPolicySpec{
@@ -3907,6 +3917,30 @@ func TestBuildPodEnvKeystoreType(t *testing.T) {
 		requireSecretRef(t, keystorePassword, inst.Spec.TLSSecretName, "keystore_password")
 	})
 
+	t.Run("PKCS12 does not affect the operator-managed TLS secret", func(t *testing.T) {
+		inst := newTestInstance()
+		inst.Spec.SecureHTTP = true
+		inst.Spec.TLSSecretName = ""
+		inst.Spec.KeystoreType = "PKCS12"
+
+		env, _ := buildPodEnv(inst, "kafka:9092", inst.Name+tlsSecretSuffix, auth)
+
+		requireEnvValue(t, env, "SCHEMA_REGISTRY_SSL_KEYSTORE_LOCATION", "/var/rest-api-tls/tls-keystore.jks")
+		requireEnvAbsent(t, env, "SCHEMA_REGISTRY_SSL_KEYSTORE_TYPE")
+	})
+
+	t.Run("PKCS12 does not affect a PEM-derived JKS secret", func(t *testing.T) {
+		inst := newTestInstance()
+		inst.Spec.SecureHTTP = true
+		inst.Spec.TLSSecretName = "user-pem-tls"
+		inst.Spec.KeystoreType = "PKCS12"
+
+		env, _ := buildPodEnv(inst, "kafka:9092", derivedJKSSecretName(inst), auth)
+
+		requireEnvValue(t, env, "SCHEMA_REGISTRY_SSL_KEYSTORE_LOCATION", "/var/rest-api-tls/tls-keystore.jks")
+		requireEnvAbsent(t, env, "SCHEMA_REGISTRY_SSL_KEYSTORE_TYPE")
+	})
+
 	t.Run("keystore type is not emitted without securehttp", func(t *testing.T) {
 		inst := newTestInstance()
 		inst.Spec.SecureHTTP = false
@@ -4064,6 +4098,7 @@ func TestHandleTLSCertExpiry(t *testing.T) {
 			Namespace:       inst.Namespace,
 			ResourceVersion: "2000",
 			Annotations:     map[string]string{CAVersionKey: "1000"},
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
@@ -4082,7 +4117,11 @@ func TestHandleTLSCertExpiry(t *testing.T) {
 	// deployment: the annotation-driven rollout check is then a no-op until
 	// the secret is renewed (a new ResourceVersion).
 	deployment := &apps.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: inst.Name + deploySuffix, Namespace: inst.Namespace},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            inst.Name + deploySuffix,
+			Namespace:       inst.Namespace,
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
+		},
 		Spec: apps.DeploymentSpec{
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{tlsVersionKey: "2000"}},
@@ -4138,6 +4177,7 @@ func TestHandleTLSCertExpiry(t *testing.T) {
 				Namespace:       inst.Namespace,
 				ResourceVersion: "2000",
 				Annotations:     map[string]string{CAVersionKey: "1000"},
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: map[string][]byte{
@@ -4229,6 +4269,7 @@ func TestHandleTLSCertExpiry(t *testing.T) {
 				Namespace:       inst.Namespace,
 				ResourceVersion: "2000",
 				Annotations:     map[string]string{CAVersionKey: "1000"},
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: map[string][]byte{
@@ -4316,17 +4357,17 @@ func TestHandleTLSCertExpiry(t *testing.T) {
 		}
 	})
 
-	t.Run("malformed keystore is logged-and-skipped with the standing recheck", func(t *testing.T) {
-		// U-13 caller path: a -tls secret whose tls-keystore.jks does not
-		// decode must not fail (and hot-loop) reconciliation — the expiry
-		// check is skipped for this pass while the periodic recheck keeps
-		// the certificate inspected, and no renewal is attempted.
+	t.Run("malformed managed keystore is regenerated in place and rolled", func(t *testing.T) {
+		// H-2: a -tls secret whose tls-keystore.jks does not decode must be
+		// regenerated in place (not logged and skipped until the next source
+		// rotation), and the Deployment rolled exactly so the JVM reloads it.
 		malformed := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:            inst.Name + tlsSecretSuffix,
 				Namespace:       inst.Namespace,
 				ResourceVersion: "2000",
 				Annotations:     map[string]string{CAVersionKey: "1000"},
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: map[string][]byte{
@@ -4340,21 +4381,33 @@ func TestHandleTLSCertExpiry(t *testing.T) {
 
 		result, recheck, err := reconciler.handleTLSCertExpiry(context.Background(), inst, logr.Logger{}, cluster)
 		if err != nil {
-			t.Fatalf("expected the malformed keystore to be skipped without an error, got %v", err)
+			t.Fatalf("expected the malformed keystore to be regenerated without an error, got %v", err)
 		}
-		if result.RequeueAfter != 0 {
-			t.Errorf("expected no immediate requeue on the skip path, got %v", result.RequeueAfter)
+		if result.RequeueAfter == 0 {
+			t.Error("expected a requeue after regenerating and rolling the certificate")
 		}
-		if recheck != tlsCertRecheckInterval {
-			t.Errorf("expected the standing recheck interval %v so the certificate is re-inspected, got %v", tlsCertRecheckInterval, recheck)
+		if recheck != 0 {
+			t.Errorf("expected no standing recheck alongside the immediate requeue, got %v", recheck)
 		}
-		// The malformed secret must be left untouched: no renewal was attempted.
-		untouched := &corev1.Secret{}
-		if err := client.Get(context.Background(), types.NamespacedName{Name: inst.Name + tlsSecretSuffix, Namespace: inst.Namespace}, untouched); err != nil {
+		regenerated := &corev1.Secret{}
+		if err := client.Get(context.Background(), types.NamespacedName{Name: inst.Name + tlsSecretSuffix, Namespace: inst.Namespace}, regenerated); err != nil {
 			t.Fatalf("failed to get the TLS secret: %v", err)
 		}
-		if untouched.ResourceVersion != "2000" {
-			t.Errorf("expected the malformed secret to be left untouched, got resourceVersion %s", untouched.ResourceVersion)
+		if regenerated.ResourceVersion == "2000" {
+			t.Error("expected the malformed managed secret to be replaced in place")
+		}
+		if err := validateManagedTLSSecret(regenerated); err != nil {
+			t.Errorf("expected regenerated TLS material to validate, got %v", err)
+		}
+		if regenerated.Annotations[managedSecretDigestKey] == "" {
+			t.Error("expected the regenerated managed secret to carry a content digest")
+		}
+		dep := &apps.Deployment{}
+		if err := client.Get(context.Background(), types.NamespacedName{Name: inst.Name + deploySuffix, Namespace: inst.Namespace}, dep); err != nil {
+			t.Fatalf("failed to get the deployment: %v", err)
+		}
+		if got := dep.Spec.Template.Annotations[tlsVersionKey]; got != regenerated.ResourceVersion {
+			t.Errorf("expected the tlsVersion annotation %q to roll the deployment, got %q", regenerated.ResourceVersion, got)
 		}
 	})
 
@@ -4378,9 +4431,10 @@ func TestHandleTLSCertExpiry(t *testing.T) {
 		}
 		expiredTLSSecret := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:        inst.Name + tlsSecretSuffix,
-				Namespace:   inst.Namespace,
-				Annotations: map[string]string{CAVersionKey: "1000"},
+				Name:            inst.Name + tlsSecretSuffix,
+				Namespace:       inst.Namespace,
+				Annotations:     map[string]string{CAVersionKey: "1000"},
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: map[string][]byte{
@@ -4639,7 +4693,20 @@ func TestGCOrphanedSecrets(t *testing.T) {
 	// controlledSecret returns a secret carrying a controller owner
 	// reference to the named StrimziSchemaRegistry, as the operator's own
 	// output secrets do (including the app label the GC List selects on).
+	inst := newTestInstance()
+	inst.Name = "test-sr"
+	inst.Spec.TLSSecretName = "new-tls"
+	otherCR := newTestInstance()
+	otherCR.Name = "other-sr"
+
 	controlledSecret := func(name, ownerName string) *corev1.Secret {
+		uid := types.UID("uid-" + ownerName)
+		switch ownerName {
+		case inst.Name:
+			uid = inst.UID
+		case otherCR.Name:
+			uid = otherCR.UID
+		}
 		return &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      name,
@@ -4649,7 +4716,7 @@ func TestGCOrphanedSecrets(t *testing.T) {
 					APIVersion: "strimziregistryoperator.randsw.code/v1beta1",
 					Kind:       "StrimziSchemaRegistry",
 					Name:       ownerName,
-					UID:        types.UID("uid-" + ownerName),
+					UID:        uid,
 					Controller: ptr.To(true),
 				}},
 			},
@@ -4674,12 +4741,6 @@ func TestGCOrphanedSecrets(t *testing.T) {
 		t.Fatalf("failed to get secret %q: %v", name, err)
 		return false
 	}
-
-	inst := newTestInstance()
-	inst.Name = "test-sr"
-	inst.Spec.TLSSecretName = "new-tls"
-	otherCR := newTestInstance()
-	otherCR.Name = "other-sr"
 
 	t.Run("orphan of a deleted CR is deleted", func(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).

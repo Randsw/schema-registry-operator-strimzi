@@ -269,9 +269,10 @@ func TestRecordedEventsCarryNonEmptyAction(t *testing.T) {
 		// reported (one event per overridden key).
 		dep := &apps.Deployment{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:        inst.Name + deploySuffix,
-				Namespace:   inst.Namespace,
-				Annotations: map[string]string{keyPrefix + "/specHash": "stale-hash"},
+				Name:            inst.Name + deploySuffix,
+				Namespace:       inst.Namespace,
+				Annotations:     map[string]string{keyPrefix + "/specHash": "stale-hash"},
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Spec: apps.DeploymentSpec{
 				Selector: &metav1.LabelSelector{MatchLabels: selectorLabelsForStrimziSchemaRegistryOperator(inst.Name)},
@@ -341,7 +342,11 @@ func TestRecordedEventsCarryNonEmptyAction(t *testing.T) {
 			Data: map[string][]byte{"ca.key": []byte(ca.CAKeyPEM)},
 		}
 		deployment := &apps.Deployment{
-			ObjectMeta: metav1.ObjectMeta{Name: inst.Name + deploySuffix, Namespace: inst.Namespace},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            inst.Name + deploySuffix,
+				Namespace:       inst.Namespace,
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
+			},
 			Spec: apps.DeploymentSpec{
 				Template: corev1.PodTemplateSpec{
 					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "confluent-sr"}}},
@@ -356,6 +361,7 @@ func TestRecordedEventsCarryNonEmptyAction(t *testing.T) {
 				Namespace:       inst.Namespace,
 				ResourceVersion: "2000",
 				Annotations:     map[string]string{CAVersionKey: "999"},
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: map[string][]byte{
@@ -412,7 +418,11 @@ func TestRecordedEventsCarryNonEmptyAction(t *testing.T) {
 		// deleted: recreateMissingTLSSecret must rebuild it and announce the
 		// recreation.
 		deployment := &apps.Deployment{
-			ObjectMeta: metav1.ObjectMeta{Name: inst.Name + deploySuffix, Namespace: inst.Namespace},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            inst.Name + deploySuffix,
+				Namespace:       inst.Namespace,
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
+			},
 			Spec: apps.DeploymentSpec{
 				Template: corev1.PodTemplateSpec{
 					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "confluent-sr"}}},
@@ -457,9 +467,10 @@ func TestRecordedEventsCarryNonEmptyAction(t *testing.T) {
 		}
 		dep := &apps.Deployment{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:        inst.Name + deploySuffix,
-				Namespace:   inst.Namespace,
-				Annotations: map[string]string{keyPrefix + "/specHash": "stale-hash"},
+				Name:            inst.Name + deploySuffix,
+				Namespace:       inst.Namespace,
+				Annotations:     map[string]string{keyPrefix + "/specHash": "stale-hash"},
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Spec: apps.DeploymentSpec{
 				Selector: &metav1.LabelSelector{MatchLabels: legacySelector},
@@ -505,7 +516,7 @@ func TestRecordedEventsCarryNonEmptyAction(t *testing.T) {
 		}
 		client := fake.NewClientBuilder().WithScheme(scheme).
 			WithObjects(inst, userSecret,
-				newAnnotationRolloutDeployment(depName.Name, depName.Namespace, map[string]string{saslUserVersionKey: "1000"})).
+				ownForTest(inst, newAnnotationRolloutDeployment(depName.Name, depName.Namespace, map[string]string{saslUserVersionKey: "1000"}))).
 			Build()
 		r := &StrimziSchemaRegistryReconciler{Client: client, Scheme: scheme, Recorder: recorder}
 
