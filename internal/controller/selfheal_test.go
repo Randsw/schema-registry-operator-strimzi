@@ -98,7 +98,11 @@ func TestHandleMTLSSecretRotationSelfHeal(t *testing.T) {
 		},
 	}
 	deployment := &apps.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: inst.Name + deploySuffix, Namespace: inst.Namespace},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            inst.Name + deploySuffix,
+			Namespace:       inst.Namespace,
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
+		},
 		Spec: apps.DeploymentSpec{
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "confluent-sr"}}},
@@ -181,6 +185,7 @@ func TestHandleMTLSSecretRotationSelfHeal(t *testing.T) {
 					CAVersionKey:   "stale-ca-version",
 					userVersionKey: "stale-user-version",
 				},
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: map[string][]byte{
@@ -269,7 +274,11 @@ func TestHandleTLSCertExpirySelfHeal(t *testing.T) {
 		Data:       map[string][]byte{"ca.key": []byte(ca.CAKeyPEM)},
 	}
 	deployment := &apps.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: inst.Name + deploySuffix, Namespace: inst.Namespace},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            inst.Name + deploySuffix,
+			Namespace:       inst.Namespace,
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
+		},
 		Spec: apps.DeploymentSpec{
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "confluent-sr"}}},
@@ -379,7 +388,11 @@ func TestRecreateMissingTLSSecretErrorPaths(t *testing.T) {
 	inst.Spec.TLSSecretName = ""
 	inst.Labels = map[string]string{strimziClusterLabel: cluster}
 	deployment := &apps.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: inst.Name + deploySuffix, Namespace: inst.Namespace},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            inst.Name + deploySuffix,
+			Namespace:       inst.Namespace,
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
+		},
 	}
 
 	t.Run("deployment get error is returned", func(t *testing.T) {

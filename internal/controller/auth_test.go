@@ -471,7 +471,11 @@ func TestHandleSecretRotation(t *testing.T) {
 
 	t.Run("PLAINTEXT is a no-op even when deployment exists", func(t *testing.T) {
 		dep := &appsv1.Deployment{
-			ObjectMeta: metav1.ObjectMeta{Name: "test-sr-deploy", Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            "test-sr-deploy",
+				Namespace:       "default",
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(newTestInstance())},
+			},
 			Spec: appsv1.DeploymentSpec{
 				Template: corev1.PodTemplateSpec{
 					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "test", Image: "image:tag"}}},
@@ -495,7 +499,11 @@ func TestHandleSecretRotation(t *testing.T) {
 
 	t.Run("SASL_PLAINTEXT rolls deployment when KafkaUser secret changes", func(t *testing.T) {
 		dep := &appsv1.Deployment{
-			ObjectMeta: metav1.ObjectMeta{Name: "test-sr-deploy", Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            "test-sr-deploy",
+				Namespace:       "default",
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(newTestInstance())},
+			},
 			Spec: appsv1.DeploymentSpec{
 				Template: corev1.PodTemplateSpec{
 					ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{saslUserVersionKey: "1"}},
@@ -535,7 +543,11 @@ func TestHandleSecretRotation(t *testing.T) {
 
 	t.Run("SASL_PLAINTEXT does not roll when KafkaUser secret is unchanged", func(t *testing.T) {
 		dep := &appsv1.Deployment{
-			ObjectMeta: metav1.ObjectMeta{Name: "test-sr-deploy", Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            "test-sr-deploy",
+				Namespace:       "default",
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(newTestInstance())},
+			},
 			Spec: appsv1.DeploymentSpec{
 				Template: corev1.PodTemplateSpec{
 					ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{saslUserVersionKey: "2"}},

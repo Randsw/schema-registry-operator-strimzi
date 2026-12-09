@@ -1290,6 +1290,86 @@ func TestValuesMemoryDefaultsCoverReconciliationHeadroom(t *testing.T) {
 		t.Errorf("values.yaml image.resources.requests.memory = %q, want 256Mi", got)
 	}
 
+	// M-12: the Kustomize install path must not keep the old 128Mi/64Mi
+	// defaults. Parse the manager Deployment and compare the full resources
+	// block with the Helm values so the two install paths cannot drift.
+	managerData, err := os.ReadFile(filepath.Join(repoRoot(t), "config", "manager", "manager.yaml"))
+	if err != nil {
+		t.Fatalf("failed to read config/manager/manager.yaml: %v", err)
+	}
+	var manager struct {
+		Kind string `json:"kind"`
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []struct {
+						Name      string         `json:"name"`
+						Resources map[string]any `json:"resources"`
+					} `json:"containers"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	foundDeployment := false
+	for _, document := range bytes.Split(managerData, []byte("\n---\n")) {
+		var candidate struct {
+			Kind string `json:"kind"`
+			Spec struct {
+				Template struct {
+					Spec struct {
+						Containers []struct {
+							Name      string         `json:"name"`
+							Resources map[string]any `json:"resources"`
+						} `json:"containers"`
+					} `json:"spec"`
+				} `json:"template"`
+			} `json:"spec"`
+		}
+		if err := sigsyaml.Unmarshal(document, &candidate); err != nil {
+			t.Fatalf("failed to parse config/manager/manager.yaml: %v", err)
+		}
+		if candidate.Kind != "Deployment" {
+			continue
+		}
+		manager = candidate
+		foundDeployment = true
+		break
+	}
+	if !foundDeployment {
+		t.Fatal("config/manager/manager.yaml has no Deployment")
+	}
+	var managerResources map[string]any
+	for _, container := range manager.Spec.Template.Spec.Containers {
+		if container.Name == "manager" {
+			managerResources = container.Resources
+			break
+		}
+	}
+	if managerResources == nil {
+		t.Fatal("config/manager/manager.yaml has no manager container resources")
+	}
+	managerLimits, _ := managerResources["limits"].(map[string]any)
+	managerRequests, _ := managerResources["requests"].(map[string]any)
+	for _, field := range []struct {
+		name   string
+		got    any
+		values map[string]string
+	}{
+		{name: "limits", got: managerLimits, values: values.Image.Resources.Limits},
+		{name: "requests", got: managerRequests, values: values.Image.Resources.Requests},
+	} {
+		got, _ := field.got.(map[string]any)
+		for key, want := range field.values {
+			var actual any
+			if got != nil {
+				actual = got[key]
+			}
+			if actual != want {
+				t.Errorf("config/manager/manager.yaml manager resources.%s.%s = %v, want %q to match helm-chart values.yaml", field.name, key, actual, want)
+			}
+		}
+	}
+
 	// The defaults must survive rendering into the operator container.
 	if !helmAvailable(t) {
 		t.Skip("helm not installed; skipping helm template rendering test")

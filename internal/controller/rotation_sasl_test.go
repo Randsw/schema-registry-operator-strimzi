@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	certprocessor "github.com/randsw/schema-registry-operator-strimzi/certProcessor"
 	"github.com/randsw/schema-registry-operator-strimzi/internal/testutil"
 	apps "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -70,6 +71,11 @@ func TestHandleSASLSecretRotationAnnotationRollout(t *testing.T) {
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{"sasl.jaas.config": []byte("jaas")},
 	}
+	cp := certprocessor.NewCertProcessor(logr.Logger{})
+	truststore, truststorePassword, err := cp.CreateTruststore(context.Background(), ca.CACertPEM, "")
+	if err != nil {
+		t.Fatalf("failed to generate truststore: %v", err)
+	}
 	// An up-to-date truststore secret: its CA marker matches the cluster CA
 	// version, so the rollout decision must come from the annotation.
 	newJKSSecret := func() *corev1.Secret {
@@ -79,15 +85,19 @@ func TestHandleSASLSecretRotationAnnotationRollout(t *testing.T) {
 				Namespace:       inst.Namespace,
 				ResourceVersion: "3000",
 				Annotations:     map[string]string{CAVersionKey: "1000"},
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Type: corev1.SecretTypeOpaque,
-			Data: map[string][]byte{"truststore.jks": []byte("stub")},
+			Data: map[string][]byte{
+				"truststore.jks":      truststore,
+				"truststore_password": []byte(truststorePassword),
+			},
 		}
 	}
 	newClient := func(caVersion string, depAnnotations map[string]string) *StrimziSchemaRegistryReconciler {
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithObjects(inst, newClusterCASecret(caVersion), userSecret.DeepCopy(), newJKSSecret(),
-				newAnnotationRolloutDeployment(depName.Name, depName.Namespace, depAnnotations)).
+				ownForTest(inst, newAnnotationRolloutDeployment(depName.Name, depName.Namespace, depAnnotations))).
 			Build()
 		return &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
 	}
@@ -182,6 +192,11 @@ func TestHandleClientAuthTruststoreRotationAnnotationRollout(t *testing.T) {
 		},
 		Data: map[string][]byte{"ca.crt": []byte(ca.CACertPEM)},
 	}
+	cp := certprocessor.NewCertProcessor(logr.Logger{})
+	truststore, truststorePassword, err := cp.CreateTruststore(context.Background(), ca.CACertPEM, "")
+	if err != nil {
+		t.Fatalf("failed to generate truststore: %v", err)
+	}
 	// An up-to-date truststore secret: its CA marker matches the cluster CA
 	// version, so ensureClientAuthTruststoreSecret reports created=false.
 	newJKSSecret := func() *corev1.Secret {
@@ -191,9 +206,13 @@ func TestHandleClientAuthTruststoreRotationAnnotationRollout(t *testing.T) {
 				Namespace:       inst.Namespace,
 				ResourceVersion: "3000",
 				Annotations:     map[string]string{CAVersionKey: "1000"},
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Type: corev1.SecretTypeOpaque,
-			Data: map[string][]byte{"truststore.jks": []byte("stub")},
+			Data: map[string][]byte{
+				"truststore.jks":      truststore,
+				"truststore_password": []byte(truststorePassword),
+			},
 		}
 	}
 	newClient := func(withJKS bool, depAnnotations map[string]string) *StrimziSchemaRegistryReconciler {
@@ -201,7 +220,7 @@ func TestHandleClientAuthTruststoreRotationAnnotationRollout(t *testing.T) {
 		if withJKS {
 			builder = builder.WithObjects(newJKSSecret())
 		}
-		c := builder.WithObjects(newAnnotationRolloutDeployment(depName.Name, depName.Namespace, depAnnotations)).Build()
+		c := builder.WithObjects(ownForTest(inst, newAnnotationRolloutDeployment(depName.Name, depName.Namespace, depAnnotations))).Build()
 		return &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
 	}
 
@@ -279,6 +298,7 @@ func TestHandleSASLSecretRotation_ClusterCAGetError(t *testing.T) {
 			Namespace:       inst.Namespace,
 			ResourceVersion: "3000",
 			Annotations:     map[string]string{CAVersionKey: "1000"},
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{"truststore.jks": []byte("stub")},
@@ -287,7 +307,7 @@ func TestHandleSASLSecretRotation_ClusterCAGetError(t *testing.T) {
 
 	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(inst, userSecret.DeepCopy(), jksSecret.DeepCopy(),
-			newAnnotationRolloutDeployment(depName.Name, depName.Namespace, nil)).
+			ownForTest(inst, newAnnotationRolloutDeployment(depName.Name, depName.Namespace, nil))).
 		WithInterceptorFuncs(failGets(&corev1.Secret{}, cluster+clusterCASuffix, injected)).
 		Build()
 	r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
@@ -457,7 +477,7 @@ func TestHandleSASLSecretRotationRollUpdateError(t *testing.T) {
 
 	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(inst, userSecret,
-			newAnnotationRolloutDeployment(depName.Name, depName.Namespace, map[string]string{saslUserVersionKey: "1999"})).
+			ownForTest(inst, newAnnotationRolloutDeployment(depName.Name, depName.Namespace, map[string]string{saslUserVersionKey: "1999"}))).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 				if _, ok := obj.(*apps.Deployment); ok {

@@ -91,6 +91,7 @@ func TestHandleTLSCertExpiryAnnotationRollout(t *testing.T) {
 				Namespace:       inst.Namespace,
 				ResourceVersion: resourceVersion,
 				Annotations:     map[string]string{CAVersionKey: caVersion},
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: map[string][]byte{
@@ -107,7 +108,7 @@ func TestHandleTLSCertExpiryAnnotationRollout(t *testing.T) {
 		}
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithObjects(inst, caCertSecret.DeepCopy(), caKeySecret.DeepCopy(), newTLSSecret("2000", caVersion),
-				newAnnotationRolloutDeployment(depName.Name, depName.Namespace, depAnnotations)).
+				ownForTest(inst, newAnnotationRolloutDeployment(depName.Name, depName.Namespace, depAnnotations))).
 			Build()
 		return &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
 	}
@@ -204,7 +205,7 @@ func TestRecreateMissingTLSSecretAnnotationRollout(t *testing.T) {
 	t.Run("patches the deployment after recreating the secret", func(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithObjects(inst, caCertSecret.DeepCopy(), caKeySecret.DeepCopy(),
-				newAnnotationRolloutDeployment(depName.Name, depName.Namespace, nil)).
+				ownForTest(inst, newAnnotationRolloutDeployment(depName.Name, depName.Namespace, nil))).
 			Build()
 		r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
 
@@ -243,13 +244,16 @@ func TestRecreateMissingTLSSecretAnnotationRollout(t *testing.T) {
 	})
 }
 
-// TestHandleTLSCertExpiryNoKeystoreMaterial covers the skip branch for a -tls
-// secret that cannot be expiry-checked: the keystore bytes or the keystore
-// password are missing. The certificate must not be renewed and reconciliation
-// must not fail; the standing recheck keeps the secret inspected so a later
-// repair is picked up without a watch event.
-func TestHandleTLSCertExpiryNoKeystoreMaterial(t *testing.T) {
+// TestHandleTLSCertExpiryRegeneratesIncompleteSecret covers H-2: a managed
+// -tls secret with missing required material must be regenerated in place and
+// rolled, rather than skipped until a source Secret rotates.
+func TestHandleTLSCertExpiryRegeneratesIncompleteSecret(t *testing.T) {
 	scheme := annotationRolloutScheme(t)
+
+	ca, err := testutil.GenerateTestCA()
+	if err != nil {
+		t.Fatalf("failed to generate CA: %v", err)
+	}
 
 	cluster := "test-cluster"
 	inst := newTestInstance()
@@ -260,15 +264,21 @@ func TestHandleTLSCertExpiryNoKeystoreMaterial(t *testing.T) {
 	inst.Labels = map[string]string{strimziClusterLabel: cluster}
 	depName := types.NamespacedName{Name: inst.Name + deploySuffix, Namespace: inst.Namespace}
 
-	// The recorded CA version matches the cluster CA secret, so the CA-change
-	// branch is not taken and the expiry branch is evaluated.
 	caCertSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            cluster + clusterCASuffix,
 			Namespace:       inst.Namespace,
 			ResourceVersion: "1000",
 		},
-		Data: map[string][]byte{"ca.crt": []byte("stub")},
+		Data: map[string][]byte{"ca.crt": []byte(ca.CACertPEM)},
+	}
+	caKeySecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            cluster + clusterCAKeySuffix,
+			Namespace:       inst.Namespace,
+			ResourceVersion: "1001",
+		},
+		Data: map[string][]byte{"ca.key": []byte(ca.CAKeyPEM)},
 	}
 	newTLSSecret := func(data map[string][]byte) *corev1.Secret {
 		return &corev1.Secret{
@@ -277,6 +287,7 @@ func TestHandleTLSCertExpiryNoKeystoreMaterial(t *testing.T) {
 				Namespace:       inst.Namespace,
 				ResourceVersion: "2000",
 				Annotations:     map[string]string{CAVersionKey: "1000"},
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: data,
@@ -293,29 +304,32 @@ func TestHandleTLSCertExpiryNoKeystoreMaterial(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).
-				WithObjects(inst, caCertSecret.DeepCopy(), newTLSSecret(tc.data),
-					newAnnotationRolloutDeployment(depName.Name, depName.Namespace, map[string]string{tlsVersionKey: "2000"})).
+				WithObjects(inst, caCertSecret.DeepCopy(), caKeySecret.DeepCopy(), newTLSSecret(tc.data),
+					ownForTest(inst, newAnnotationRolloutDeployment(depName.Name, depName.Namespace, map[string]string{tlsVersionKey: "2000"}))).
 				Build()
 			r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
 
 			result, recheck, err := r.handleTLSCertExpiry(context.Background(), inst, logr.Logger{}, cluster)
 			if err != nil {
-				t.Fatalf("expected the missing keystore material to be skipped without an error, got %v", err)
+				t.Fatalf("expected incomplete managed material to be regenerated, got %v", err)
 			}
-			if result.RequeueAfter != 0 {
-				t.Errorf("expected no immediate requeue on the skip path, got %v", result.RequeueAfter)
+			if result.RequeueAfter == 0 {
+				t.Error("expected a requeue after regenerating the secret and rolling the deployment")
 			}
-			if recheck != tlsCertRecheckInterval {
-				t.Errorf("expected the standing recheck interval %v, got %v", tlsCertRecheckInterval, recheck)
+			if recheck != 0 {
+				t.Errorf("expected no standing recheck alongside the immediate requeue, got %v", recheck)
 			}
 
-			untouched := &corev1.Secret{}
+			regenerated := &corev1.Secret{}
 			if err := c.Get(context.Background(),
-				types.NamespacedName{Name: inst.Name + tlsSecretSuffix, Namespace: inst.Namespace}, untouched); err != nil {
+				types.NamespacedName{Name: inst.Name + tlsSecretSuffix, Namespace: inst.Namespace}, regenerated); err != nil {
 				t.Fatalf("failed to get the -tls secret: %v", err)
 			}
-			if untouched.ResourceVersion != "2000" {
-				t.Errorf("expected the secret to be left untouched, got resourceVersion %s", untouched.ResourceVersion)
+			if regenerated.ResourceVersion == "2000" {
+				t.Error("expected the incomplete managed secret to be replaced in place")
+			}
+			if err := validateManagedTLSSecret(regenerated); err != nil {
+				t.Errorf("expected regenerated TLS material to validate, got %v", err)
 			}
 		})
 	}
@@ -342,6 +356,7 @@ func TestHandleTLSCertExpiryCASecretGetError(t *testing.T) {
 			Namespace:       inst.Namespace,
 			ResourceVersion: "2000",
 			Annotations:     map[string]string{CAVersionKey: "1000"},
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
@@ -404,6 +419,7 @@ func TestHandleTLSCertExpiryCASecretNotFound(t *testing.T) {
 			Namespace:       inst.Namespace,
 			ResourceVersion: "2000",
 			Annotations:     map[string]string{CAVersionKey: "1000"},
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
@@ -416,7 +432,7 @@ func TestHandleTLSCertExpiryCASecretNotFound(t *testing.T) {
 	t.Run("fresh certificate keeps the standing recheck instead of failing", func(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithObjects(inst, tlsSecret.DeepCopy(),
-				newAnnotationRolloutDeployment(depName.Name, depName.Namespace, map[string]string{tlsVersionKey: "2000"})).
+				ownForTest(inst, newAnnotationRolloutDeployment(depName.Name, depName.Namespace, map[string]string{tlsVersionKey: "2000"}))).
 			Build()
 		r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
 
@@ -439,7 +455,7 @@ func TestHandleTLSCertExpiryCASecretNotFound(t *testing.T) {
 
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithObjects(inst, tlsSecret.DeepCopy(),
-				newAnnotationRolloutDeployment(depName.Name, depName.Namespace, map[string]string{tlsVersionKey: "2000"})).
+				ownForTest(inst, newAnnotationRolloutDeployment(depName.Name, depName.Namespace, map[string]string{tlsVersionKey: "2000"}))).
 			Build()
 		r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
 

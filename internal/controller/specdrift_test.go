@@ -199,6 +199,7 @@ func TestUpdateExistingDeploymentPatchesSpecDrift(t *testing.T) {
 				Name:            inst.Name + tlsSecretSuffix,
 				Namespace:       inst.Namespace,
 				ResourceVersion: "2000",
+				OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: map[string][]byte{"tls-keystore.jks": []byte("stub")},
@@ -250,9 +251,10 @@ func TestRecreateDeploymentForLegacySelector_CreateError(t *testing.T) {
 	}
 	legacyDep := &apps.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        inst.Name + deploySuffix,
-			Namespace:   inst.Namespace,
-			Annotations: map[string]string{keyPrefix + "/specHash": "stale-hash"},
+			Name:            inst.Name + deploySuffix,
+			Namespace:       inst.Namespace,
+			Annotations:     map[string]string{keyPrefix + "/specHash": "stale-hash"},
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
 		},
 		Spec: apps.DeploymentSpec{
 			Selector: &metav1.LabelSelector{MatchLabels: legacySelector},

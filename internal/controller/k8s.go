@@ -453,6 +453,18 @@ func effectiveKeystoreType(instance *strimziregistryoperatorv1beta1.StrimziSchem
 	return keystoreTypeJKS
 }
 
+// mountedKeystoreType resolves the keystore format from the Secret the
+// Deployment actually mounts. The operator-managed <name>-tls secret and the
+// PEM-to-JKS derived <name>-<tlssecretname>-jks secret always contain JKS
+// material, so spec.keystoretype must not change their rendered location or
+// keystore type. Only a pre-built user keystore honors spec.keystoretype.
+func mountedKeystoreType(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry, mountSecretName string) string {
+	if mountSecretName == instance.Name+tlsSecretSuffix || mountSecretName == derivedJKSSecretName(instance) {
+		return keystoreTypeJKS
+	}
+	return effectiveKeystoreType(instance)
+}
+
 // restAPIKeystoreLocation returns the in-pod path of the REST API TLS
 // keystore for the given keystore type.
 func restAPIKeystoreLocation(keystoreType string) string {
@@ -672,7 +684,7 @@ func buildPodEnv(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 
 	// REST API TLS configuration
 	if instance.Spec.SecureHTTP {
-		keystoreType := effectiveKeystoreType(instance)
+		keystoreType := mountedKeystoreType(instance, TLSSecretName)
 		restAPIEnv := []v1.EnvVar{
 			{Name: "SCHEMA_REGISTRY_LISTENERS", Value: "https://0.0.0.0:8085"},
 			// inter.instance.protocol replaces the deprecated
@@ -1012,18 +1024,26 @@ func (r *StrimziSchemaRegistryReconciler) getSASLUserSecretVersion(
 // Delete-then-recreate left a window in which a pod restarting in between
 // failed to mount the secret — the same failure mode already fixed for the
 // REST TLS secret path in createTLSSecret.
+//
+// Ownership is enforced on every read-as-current: a foreign or unowned
+// same-name secret is a hard conflict, never overwritten. A secret whose data
+// digest no longer matches (or whose required JKS material cannot be decoded)
+// is reported as stale so the caller regenerates it in place (H-2).
 func (r *StrimziSchemaRegistryReconciler) existingJKSSecret(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
-	ctx context.Context, logger logr.Logger, isUpToDate func(annotations map[string]string) bool) (*v1.Secret, bool, error) {
+	ctx context.Context, logger logr.Logger, isUpToDate func(*v1.Secret) bool) (*v1.Secret, bool, error) {
 	jks_secret := &v1.Secret{}
 	err := r.Get(ctx, types.NamespacedName{Name: instance.Name + jksSecretSuffix, Namespace: instance.Namespace}, jks_secret)
 	if err == nil {
-		if isUpToDate(jks_secret.Annotations) {
+		if _, ownerErr := r.ensureManagedBy(instance, jks_secret, "Secret", ownershipPolicyRejectUnowned); ownerErr != nil {
+			return nil, false, ownerErr
+		}
+		if isUpToDate(jks_secret) && managedSecretDigestIntact(jks_secret) {
 			logger.V(1).Info("JKS secret is up-to-date")
 			// Return the existing secret (not nil) so the caller has its current
 			// ResourceVersion for the rollout annotation without re-fetching.
 			return jks_secret, true, nil
 		}
-		logger.V(1).Info("JKS secret is stale; caller will update it in place")
+		logger.V(1).Info("JKS secret is stale or corrupt; caller will update it in place")
 		// Return the stale secret so the caller can carry its
 		// ResourceVersion into the rebuilt one for an in-place Update.
 		return jks_secret, false, nil
@@ -1081,9 +1101,12 @@ func (r *StrimziSchemaRegistryReconciler) gcOrphanedSecrets(ctx context.Context,
 	for i := range secretList.Items {
 		secret := &secretList.Items[i]
 		owner := metav1.GetControllerOf(secret)
-		if owner == nil || owner.Kind != "StrimziSchemaRegistry" {
+		if owner == nil ||
+			owner.Kind != "StrimziSchemaRegistry" ||
+			owner.APIVersion != strimziregistryoperatorv1beta1.GroupVersion.String() {
 			// Uncontrolled (user TLS, Strimzi CA/user secrets) or foreign-
-			// controlled: never touched.
+			// controlled (including a same-kind owner from another API group):
+			// never touched.
 			continue
 		}
 		if owner.Name != instance.Name {
@@ -1098,11 +1121,12 @@ func (r *StrimziSchemaRegistryReconciler) gcOrphanedSecrets(ctx context.Context,
 				continue
 			}
 			// The owning CR no longer exists: the secret is orphaned.
-		} else if !isStaleDerivedJKSSecret(instance, secret.Name) {
+		} else if owner.UID == instance.UID && !isStaleDerivedJKSSecret(instance, secret.Name) {
 			// This live CR's secret: only a stale derived <name>-<old>-jks
 			// secret is clearly orphaned; the <name>-jks and <name>-tls
 			// outputs are recreated on demand and never garbage-collected
-			// while the CR lives.
+			// while the CR lives. A same-name owner with a different UID is a
+			// leftover from a deleted-and-recreated CR and is collected.
 			continue
 		}
 		if err := r.Delete(ctx, secret); err != nil {
@@ -1198,9 +1222,10 @@ func (r *StrimziSchemaRegistryReconciler) createMTLSSecret(instance *strimziregi
 		}
 	}
 
-	existing, upToDate, err := r.existingJKSSecret(instance, ctx, logger, func(annotations map[string]string) bool {
-		return annotations[CAVersionKey] == clusterSecret.ResourceVersion &&
-			annotations[userVersionKey] == userSecret.ResourceVersion
+	existing, upToDate, err := r.existingJKSSecret(instance, ctx, logger, func(secret *v1.Secret) bool {
+		return secret.Annotations[CAVersionKey] == clusterSecret.ResourceVersion &&
+			secret.Annotations[userVersionKey] == userSecret.ResourceVersion &&
+			validateManagedMTLSSecretData(secret) == nil
 	})
 	if err != nil {
 		return nil, false, err
@@ -1241,6 +1266,7 @@ func (r *StrimziSchemaRegistryReconciler) createMTLSSecret(instance *strimziregi
 			"keystore_password":   []byte(keystore_password),
 		},
 	}
+	stampManagedSecretDigest(jks_secret)
 	err = ctrl.SetControllerReference(instance, jks_secret, r.Scheme)
 	if err != nil {
 		logger.Error(err, "Failed to set StrimziSchemaRegistry instance as the owner and controller")
@@ -1267,8 +1293,9 @@ func (r *StrimziSchemaRegistryReconciler) createTruststoreSecret(instance *strim
 	}
 	clusterCACert := string(clusterSecret.Data["ca.crt"])
 
-	existing, upToDate, err := r.existingJKSSecret(instance, ctx, logger, func(annotations map[string]string) bool {
-		return annotations[CAVersionKey] == clusterSecret.ResourceVersion
+	existing, upToDate, err := r.existingJKSSecret(instance, ctx, logger, func(secret *v1.Secret) bool {
+		return secret.Annotations[CAVersionKey] == clusterSecret.ResourceVersion &&
+			validateManagedTruststoreSecretData(secret) == nil
 	})
 	if err != nil {
 		return nil, false, err
@@ -1302,6 +1329,7 @@ func (r *StrimziSchemaRegistryReconciler) createTruststoreSecret(instance *strim
 			"truststore_password": []byte(truststore_password),
 		},
 	}
+	stampManagedSecretDigest(jks_secret)
 	err = ctrl.SetControllerReference(instance, jks_secret, r.Scheme)
 	if err != nil {
 		logger.Error(err, "Failed to set StrimziSchemaRegistry instance as the owner and controller")
@@ -1437,6 +1465,42 @@ func serviceAnnotationsDrifted(existing, desired map[string]string) bool {
 		}
 	}
 	return false
+}
+
+// serviceSpecDrifted reports whether the live Service differs from the
+// operator-managed desired state. The selector is included (H-6): a manually
+// edited or adopted Service must converge back to app: <cr-name> instead of
+// routing to no pods or unrelated pods. Foreign annotations are intentionally
+// not compared; only keys the operator manages can trigger a write.
+func serviceSpecDrifted(existing, desired *v1.Service) bool {
+	if existing.Spec.Type != desired.Spec.Type ||
+		!equality.Semantic.DeepEqual(existing.Spec.Selector, desired.Spec.Selector) {
+		return true
+	}
+	if len(existing.Spec.Ports) != len(desired.Spec.Ports) {
+		return true
+	}
+	for i, desiredPort := range desired.Spec.Ports {
+		existingPort := existing.Spec.Ports[i]
+		// NodePort is compared only when the desired spec pins one; when
+		// unset, the API server allocates a node port into the existing spec
+		// and that allocation must not be treated as drift.
+		nodePortChanged := desiredPort.NodePort != 0 && existingPort.NodePort != desiredPort.NodePort
+		// TargetPort is compared as a whole so a named target port (StrVal)
+		// drifts just like a numeric one (IntVal), and Protocol is compared
+		// so a manual protocol edit is corrected too.
+		if existingPort.Port != desiredPort.Port ||
+			existingPort.TargetPort != desiredPort.TargetPort ||
+			existingPort.Name != desiredPort.Name ||
+			existingPort.Protocol != desiredPort.Protocol ||
+			nodePortChanged {
+			return true
+		}
+	}
+	if !equality.Semantic.DeepEqual(existing.Labels, desired.Labels) {
+		return true
+	}
+	return serviceAnnotationsDrifted(existing.Annotations, desired.Annotations)
 }
 
 // mergeServicePorts returns the desired service ports with API-server-allocated
@@ -1747,6 +1811,9 @@ func (r *StrimziSchemaRegistryReconciler) reconcileNetworkPolicy(
 		if getErr != nil {
 			return getErr
 		}
+		if _, err := r.ensureManagedBy(instance, existing, "NetworkPolicy", ownershipPolicyRejectUnowned); err != nil {
+			return err
+		}
 		logger.V(1).Info("NetworkPolicy disabled, deleting existing policy", "NetworkPolicy.Name", name.Name)
 		return r.Delete(ctx, existing)
 	}
@@ -1771,6 +1838,9 @@ func (r *StrimziSchemaRegistryReconciler) reconcileNetworkPolicy(
 	}
 	if getErr != nil {
 		return getErr
+	}
+	if _, err := r.ensureManagedBy(instance, existing, "NetworkPolicy", ownershipPolicyRejectUnowned); err != nil {
+		return err
 	}
 
 	if !networkPoliciesEqual(existing, desired) {
@@ -1821,6 +1891,9 @@ func (r *StrimziSchemaRegistryReconciler) createTLSSecret(instance *strimziregis
 	}
 	if err == nil {
 		exists = true
+		if _, ownerErr := r.ensureManagedBy(instance, existing, "Secret", ownershipPolicyRejectUnowned); ownerErr != nil {
+			return nil, false, ownerErr
+		}
 	}
 	logger.Info("Creating keystore for TLS secret", "Secret Name", jksTLSSecretName)
 	cp := certprocessor.NewCertProcessor(logger)
@@ -1852,6 +1925,7 @@ func (r *StrimziSchemaRegistryReconciler) createTLSSecret(instance *strimziregis
 			"key_password":      []byte(TLSKeystorePassword),
 		},
 	}
+	stampManagedSecretDigest(jksTLSSecret)
 	if exists {
 		// Carry the ResourceVersion so callers can Update the secret in place.
 		jksTLSSecret.ResourceVersion = existing.ResourceVersion
@@ -1986,6 +2060,13 @@ func (r *StrimziSchemaRegistryReconciler) updateExistingDeployment(
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	ctx context.Context, logger logr.Logger, found *apps.Deployment,
 ) (*apps.Deployment, bool, error) {
+	// Defense in depth for direct callers: never reconcile a foreign or
+	// unowned Deployment. Reconcile checks this before calling, but the
+	// rollout helpers also update the object.
+	if _, err := r.ensureManagedBy(instance, found, "Deployment", ownershipPolicyRejectUnowned); err != nil {
+		return nil, false, err
+	}
+
 	// F1: the Deployment selector is immutable at the API server. A
 	// Deployment created before the stable-selector fix carries mutable
 	// labels (app.kubernetes.io/version, strimzi.io/cluster) in its selector,
@@ -2024,6 +2105,9 @@ func (r *StrimziSchemaRegistryReconciler) updateExistingDeployment(
 			return nil, false, fmt.Errorf("failed to get existing JKS secret: %w", err)
 		}
 		if err == nil {
+			if _, ownerErr := r.ensureManagedBy(instance, existingJKS, "Secret", ownershipPolicyRejectUnowned); ownerErr != nil {
+				return nil, false, ownerErr
+			}
 			jksResourceVersion = existingJKS.ResourceVersion
 		}
 	}
@@ -2074,6 +2158,9 @@ func (r *StrimziSchemaRegistryReconciler) updateExistingDeployment(
 			if err := r.Get(ctx, types.NamespacedName{Name: TLSSecretName, Namespace: instance.Namespace}, tlsSecret); err != nil && !errors.IsNotFound(err) {
 				return nil, false, fmt.Errorf("failed to get operator-managed TLS secret: %w", err)
 			} else if err == nil {
+				if _, ownerErr := r.ensureManagedBy(instance, tlsSecret, "Secret", ownershipPolicyRejectUnowned); ownerErr != nil {
+					return nil, false, ownerErr
+				}
 				tlsResourceVersion = tlsSecret.ResourceVersion
 			}
 		}
@@ -2399,6 +2486,9 @@ func (r *StrimziSchemaRegistryReconciler) recreateDeploymentForLegacySelector(
 	logger logr.Logger,
 	found *apps.Deployment,
 ) (*apps.Deployment, bool, error) {
+	if _, err := r.ensureManagedBy(instance, found, "Deployment", ownershipPolicyRejectUnowned); err != nil {
+		return nil, false, err
+	}
 	logger.Info("Deployment selector differs from the desired stable identity selector; recreating the Deployment (one-time migration, the selector field is immutable)",
 		"Deployment.Name", instance.Name+deploySuffix, "Deployment.Namespace", instance.Namespace,
 		"ExistingSelector", found.Spec.Selector.MatchLabels)
