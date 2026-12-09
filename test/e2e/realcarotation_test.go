@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	certprocessor "github.com/randsw/schema-registry-operator-strimzi/certProcessor"
 )
@@ -318,8 +319,40 @@ func verifyRoundTripTrustingClusterCA(ctx context.Context, name string) {
 		pool.AddCert(cert)
 	}
 
-	waitForServiceFor(ctx, name, statusTimeout)
-	port, stop, err := startPortForward(ctx, name, registryServicePort)
+	// Target the newest ready pod directly. During a CA rotation the old
+	// ReplicaSet pod can keep serving the retired certificate while it
+	// terminates; the Service would load-balance to it and make the rotated
+	// certificate assertion flaky. The Service path is covered by the other
+	// scenarios.
+	var target corev1.Pod
+	Eventually(func(g Gomega) {
+		pods := &corev1.PodList{}
+		g.Expect(k8sClient.List(ctx, pods,
+			client.InNamespace(scenario.Namespace),
+			client.MatchingLabels{"app": name},
+		)).To(Succeed())
+		ready := make([]corev1.Pod, 0, len(pods.Items))
+		for _, pod := range pods.Items {
+			if pod.DeletionTimestamp != nil {
+				continue
+			}
+			for _, condition := range pod.Status.Conditions {
+				if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
+					ready = append(ready, pod)
+					break
+				}
+			}
+		}
+		g.Expect(ready).NotTo(BeEmpty(), "no ready Schema Registry pod found")
+		target = ready[0]
+		for _, pod := range ready[1:] {
+			if pod.CreationTimestamp.After(target.CreationTimestamp.Time) {
+				target = pod
+			}
+		}
+	}, statusTimeout, 2*time.Second).Should(Succeed())
+
+	port, stop, err := startPodPortForward(ctx, target, 8085)
 	Expect(err).NotTo(HaveOccurred())
 	defer stop()
 

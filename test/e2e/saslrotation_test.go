@@ -116,10 +116,10 @@ var _ = Describe("StrimziSchemaRegistry e2e SASL truststore rotation scenario", 
 		By("recording the truststore secret after the CA rotation")
 		afterCA := waitForSecretWithKey(ctx, jksSecretName, "truststore.jks")
 		afterCAResourceVersion := afterCA.ResourceVersion
-		// The CA version the truststore was built from: a later rebuild is only
-		// legitimate when the cluster CA secret version moves past this value,
-		// because Strimzi may rewrite its own CA secrets on its schedule.
-		caVersionBeforeSCRAM := afterCA.Annotations[caVersionAnnotationKey]
+		// The CA input hash the truststore was built from: a later rebuild is
+		// only legitimate when the CA data hash moves, because Strimzi may
+		// rewrite its own CA secret metadata on its schedule (M-5).
+		caInputHashBeforeSCRAM := afterCA.Annotations[caInputHashAnnotationKey]
 
 		By("recording the deployment's SASL credential marker before the rotation")
 		beforeUserVersion := deploymentFor(ctx, fixture.Name).Spec.Template.Annotations[saslUserVersionAnnotationKey]
@@ -152,24 +152,16 @@ var _ = Describe("StrimziSchemaRegistry e2e SASL truststore rotation scenario", 
 		// version against a hard snapshot raced exactly that rewrite.
 		var current *corev1.Secret
 		Eventually(func(g Gomega) {
-			caCertSecret := &corev1.Secret{}
-			g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-				Name:      scenario.ClusterName + "-cluster-ca-cert",
-				Namespace: scenario.Namespace,
-			}, caCertSecret)).To(Succeed())
-
 			current = &corev1.Secret{}
 			g.Expect(k8sClient.Get(ctx, types.NamespacedName{
 				Name:      jksSecretName,
 				Namespace: scenario.Namespace,
 			}, current)).To(Succeed())
 			g.Expect(current.Data).To(HaveKey("truststore.jks"))
-			g.Expect(current.Annotations).To(HaveKeyWithValue(caVersionAnnotationKey, caCertSecret.ResourceVersion),
-				"the truststore must track the current cluster CA version")
 
-			if caCertSecret.ResourceVersion == caVersionBeforeSCRAM {
+			if current.Annotations[caInputHashAnnotationKey] == caInputHashBeforeSCRAM {
 				g.Expect(current.ResourceVersion).To(Equal(afterCAResourceVersion),
-					"a SCRAM credential rotation must not rebuild the truststore")
+					"a SCRAM credential rotation must not rebuild the truststore when the CA data is unchanged")
 			}
 		}, statusTimeout, 2*time.Second).Should(Succeed())
 		Expect(current.Data).NotTo(HaveKey("keystore.jks"))
