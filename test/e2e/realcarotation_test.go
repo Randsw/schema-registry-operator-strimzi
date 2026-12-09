@@ -325,6 +325,7 @@ func verifyRoundTripTrustingClusterCA(ctx context.Context, name string) {
 	// keep serving the retired certificate. Both are environmental rollout
 	// timing, not renewal correctness: delete the CR's pods and let the
 	// Deployment recreate one from the renewed Secret before the round-trip.
+	restartedAfter := time.Now()
 	pods := &corev1.PodList{}
 	Expect(k8sClient.List(ctx, pods,
 		client.InNamespace(scenario.Namespace),
@@ -333,21 +334,8 @@ func verifyRoundTripTrustingClusterCA(ctx context.Context, name string) {
 	for i := range pods.Items {
 		_ = k8sClient.Delete(ctx, &pods.Items[i])
 	}
-	Eventually(func(g Gomega) {
-		remaining := &corev1.PodList{}
-		g.Expect(k8sClient.List(ctx, remaining,
-			client.InNamespace(scenario.Namespace),
-			client.MatchingLabels{"app": name},
-		)).To(Succeed())
-		g.Expect(remaining.Items).To(BeEmpty(), "old Schema Registry pods are still terminating")
-	}, statusTimeout, 2*time.Second).Should(Succeed())
-	waitForDeploymentRolloutFor(ctx, name, readyTimeout)
 
-	// Target the newest ready pod directly. During a CA rotation the old
-	// ReplicaSet pod can keep serving the retired certificate while it
-	// terminates; the Service would load-balance to it and make the rotated
-	// certificate assertion flaky. The Service path is covered by the other
-	// scenarios.
+	// Wait for a ready pod created by the Deployment after the restart.
 	var target corev1.Pod
 	Eventually(func(g Gomega) {
 		currentPods := &corev1.PodList{}
@@ -355,26 +343,19 @@ func verifyRoundTripTrustingClusterCA(ctx context.Context, name string) {
 			client.InNamespace(scenario.Namespace),
 			client.MatchingLabels{"app": name},
 		)).To(Succeed())
-		ready := make([]corev1.Pod, 0, len(currentPods.Items))
 		for _, pod := range currentPods.Items {
-			if pod.DeletionTimestamp != nil {
+			if pod.DeletionTimestamp != nil || !pod.CreationTimestamp.After(restartedAfter) {
 				continue
 			}
 			for _, condition := range pod.Status.Conditions {
 				if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
-					ready = append(ready, pod)
-					break
+					target = pod
+					return
 				}
 			}
 		}
-		g.Expect(ready).NotTo(BeEmpty(), "no ready Schema Registry pod found")
-		target = ready[0]
-		for _, pod := range ready[1:] {
-			if pod.CreationTimestamp.After(target.CreationTimestamp.Time) {
-				target = pod
-			}
-		}
-	}, statusTimeout, 2*time.Second).Should(Succeed())
+		g.Expect(false).To(BeTrue(), "no ready Schema Registry pod recreated after the restart")
+	}, readyTimeout, 2*time.Second).Should(Succeed())
 
 	port, stop, err := startPodPortForward(ctx, target, 8085)
 	Expect(err).NotTo(HaveOccurred())

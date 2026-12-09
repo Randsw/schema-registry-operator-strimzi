@@ -64,18 +64,16 @@ var _ = Describe("StrimziSchemaRegistry e2e cluster CA rotation scenario", Order
 		tlsSecretName := fixture.Name + "-tls"
 		By("recording the operator-managed REST API TLS secret before the rotation")
 		before := waitForSecretWithKey(ctx, tlsSecretName, "tls-keystore.jks")
-		Expect(before.Annotations).To(HaveKey(caVersionAnnotationKey))
-		beforeTLSVersion := before.Annotations[caVersionAnnotationKey]
 		beforeKeystore := before.Data["tls-keystore.jks"]
 
 		By("simulating a CA input change by staling the recorded hash and refreshing the CA secret event")
 		simulateCARotationTrigger(ctx, tlsSecretName, scenario.ClusterName+"-cluster-ca-cert")
 
 		By("waiting for the operator to renew the REST API TLS secret")
-		// The recorded CA version is compared against the CA cert secret's
-		// CURRENT version rather than the version right after the data change:
-		// Strimzi may rewrite its own CA secret before the operator reconciles,
-		// and the operator always records the latest one.
+		// Assert the functional outcome: the keystore is rebuilt and the
+		// renewal records a CA input hash. The CA payload itself is unchanged
+		// by this simulated trigger, and a metadata-only CA Secret rewrite must
+		// not force another renewal (M-5).
 		var renewed *corev1.Secret
 		Eventually(func(g Gomega) {
 			current := &corev1.Secret{}
@@ -84,19 +82,12 @@ var _ = Describe("StrimziSchemaRegistry e2e cluster CA rotation scenario", Order
 				Namespace: scenario.Namespace,
 			}, current)).To(Succeed())
 
-			caCertSecret := &corev1.Secret{}
-			g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-				Name:      scenario.ClusterName + "-cluster-ca-cert",
-				Namespace: scenario.Namespace,
-			}, caCertSecret)).To(Succeed())
-
-			g.Expect(current.Annotations).To(HaveKeyWithValue(caVersionAnnotationKey, caCertSecret.ResourceVersion),
-				"the TLS secret must record the current cluster CA cert secret version")
-			g.Expect(current.Annotations[caVersionAnnotationKey]).NotTo(Equal(beforeTLSVersion),
-				"the TLS secret CA version did not change after the rotation")
+			g.Expect(current.Data["tls-keystore.jks"]).NotTo(Equal(beforeKeystore),
+				"the renewed REST API TLS secret must carry a freshly built keystore")
+			g.Expect(current.Annotations).To(HaveKey(caInputHashAnnotationKey))
 			renewed = current
 		}, statusTimeout, 2*time.Second).Should(Succeed(),
-			"timed out after %s waiting for the renewed TLS secret CA version", statusTimeout)
+			"timed out after %s waiting for the renewed TLS secret", statusTimeout)
 
 		By("verifying the keystore material was rebuilt")
 		Expect(renewed.Data["tls-keystore.jks"]).NotTo(Equal(beforeKeystore),
