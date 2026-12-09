@@ -355,7 +355,7 @@ func verifyRoundTripTrustingClusterCA(ctx context.Context, name string) {
 			}
 		}
 		g.Expect(false).To(BeTrue(), "no ready Schema Registry pod recreated after the restart")
-	}, readyTimeout, 2*time.Second).Should(Succeed())
+	}, caRotationSettleTimeout, 2*time.Second).Should(Succeed())
 
 	port, stop, err := startPodPortForward(ctx, target, 8085)
 	Expect(err).NotTo(HaveOccurred())
