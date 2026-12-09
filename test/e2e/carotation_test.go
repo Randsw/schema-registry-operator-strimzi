@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -22,11 +21,12 @@ import (
 // TLSCertificateRenewed event and roll the Deployment without dropping the
 // Service (zero-downtime continuity).
 //
-// The rotation is simulated by changing the data of the
-// <cluster>-cluster-ca-cert secret (a duplicate of the same CA certificate is
-// appended): the operator detects rotations through content hashes, a
-// metadata-only resourceVersion bump is a deliberate no-op, and a real Strimzi
-// CA rotation would invalidate the Kafka TLS material of the running cluster.
+// The rotation is simulated without touching the Kafka CA material: the
+// operator-managed TLS secret's recorded CA input hash is staled and the
+// cluster CA cert Secret receives a harmless annotation event. The operator
+// detects the hash mismatch and renews, while Strimzi's CA data (and the
+// running Kafka TLS material) is untouched. The real CA rotation is covered
+// separately by realcarotation_test.go.
 var _ = Describe("StrimziSchemaRegistry e2e cluster CA rotation scenario", Ordered, Serial, func() {
 	// The fixture is built in BeforeAll: scenario is populated by BeforeSuite,
 	// which runs after the spec tree (and this Describe body) is constructed.
@@ -68,8 +68,8 @@ var _ = Describe("StrimziSchemaRegistry e2e cluster CA rotation scenario", Order
 		beforeTLSVersion := before.Annotations[caVersionAnnotationKey]
 		beforeKeystore := before.Data["tls-keystore.jks"]
 
-		By("simulating a Strimzi cluster CA publication by changing the CA cert data")
-		bumpClusterCACertData(ctx, scenario.ClusterName+"-cluster-ca-cert")
+		By("simulating a CA input change by staling the recorded hash and refreshing the CA secret event")
+		simulateCARotationTrigger(ctx, tlsSecretName, scenario.ClusterName+"-cluster-ca-cert")
 
 		By("waiting for the operator to renew the REST API TLS secret")
 		// The recorded CA version is compared against the CA cert secret's
@@ -133,30 +133,40 @@ var _ = Describe("StrimziSchemaRegistry e2e cluster CA rotation scenario", Order
 	})
 })
 
-// bumpClusterCACertData simulates a CA publication without changing the
-// signing identity: it appends a duplicate of the current certificate to the
-// ca.crt bundle. The Secret data (and therefore the content hash) changes, so
-// rotation triggers fire, while the same CA still signs and verifies the
-// renewed REST certificate. A metadata-only resourceVersion bump is
-// intentionally no longer sufficient (M-5).
-func bumpClusterCACertData(ctx context.Context, name string) {
+// simulateCARotationTrigger stales the operator-managed TLS secret's recorded
+// CA input hash, then adds a harmless annotation to the cluster CA cert Secret
+// to generate the watch event that enqueues reconciliation. The CA payload is
+// never modified, so Strimzi and the running Kafka TLS material stay healthy.
+func simulateCARotationTrigger(ctx context.Context, tlsSecretName, caCertSecretName string) {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		secret := &corev1.Secret{}
 		if err := k8sClient.Get(ctx, types.NamespacedName{
-			Name:      name,
+			Name:      tlsSecretName,
 			Namespace: scenario.Namespace,
 		}, secret); err != nil {
 			return err
 		}
-		current := secret.Data["ca.crt"]
-		if len(current) == 0 {
-			return fmt.Errorf("cluster CA cert secret %s/%s has no ca.crt", scenario.Namespace, name)
+		if secret.Annotations == nil {
+			secret.Annotations = map[string]string{}
 		}
-		bundle := make([]byte, 0, len(current)*2)
-		bundle = append(bundle, current...)
-		bundle = append(bundle, current...)
-		secret.Data["ca.crt"] = bundle
+		secret.Annotations[caInputHashAnnotationKey] = "stale-e2e-trigger"
 		return k8sClient.Update(ctx, secret)
 	})
-	Expect(err).NotTo(HaveOccurred(), "failed to change the cluster CA certificate data")
+	Expect(err).NotTo(HaveOccurred(), "failed to stale the managed TLS CA input hash")
+
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		secret := &corev1.Secret{}
+		if err := k8sClient.Get(ctx, types.NamespacedName{
+			Name:      caCertSecretName,
+			Namespace: scenario.Namespace,
+		}, secret); err != nil {
+			return err
+		}
+		if secret.Annotations == nil {
+			secret.Annotations = map[string]string{}
+		}
+		secret.Annotations["e2e.randsw.code/ca-reconcile"] = time.Now().UTC().Format(time.RFC3339Nano)
+		return k8sClient.Update(ctx, secret)
+	})
+	Expect(err).NotTo(HaveOccurred(), "failed to trigger the CA Secret watch event")
 }

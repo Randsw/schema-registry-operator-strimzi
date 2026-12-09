@@ -34,6 +34,7 @@ import (
 // package into the e2e suite is unnecessary).
 const (
 	caVersionAnnotationKey       = "strimziregistryoperator.randsw.code/caSecretVersion"
+	caInputHashAnnotationKey     = "strimziregistryoperator.randsw.code/caInputHash"
 	tlsVersionAnnotationKey      = "strimziregistryoperator.randsw.code/tlsVersion"
 	jksVersionAnnotationKey      = "strimziregistryoperator.randsw.code/jksVersion"
 	saslUserVersionAnnotationKey = "strimziregistryoperator.randsw.code/saslUserSecretVersion"
