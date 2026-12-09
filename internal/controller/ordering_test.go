@@ -27,6 +27,7 @@ import (
 	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
 	apps "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -78,6 +79,7 @@ func TestReconcileAppliesSpecChangeBeforeRotationRollout(t *testing.T) {
 	_ = strimziregistryoperatorv1beta1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
 	_ = apps.AddToScheme(scheme)
+	_ = networkingv1.AddToScheme(scheme)
 	_ = kafka.AddToScheme(scheme)
 
 	ca, err := testutil.GenerateClusterCACert("test-ordering")
@@ -163,24 +165,37 @@ func TestReconcileAppliesSpecChangeBeforeRotationRollout(t *testing.T) {
 	if got := updated.Annotations[keyPrefix+"/specHash"]; got != currentHash {
 		t.Errorf("expected the spec change to be applied on the first reconcile (hash %q), got %q", currentHash, got)
 	}
-	// The rotation rollout is unified with the spec update: the tlsVersion
-	// marker records the current -tls secret version in the same pass.
+	// The spec update must not clobber the rotation-owned marker: the
+	// rotation handler updates it on the next pass, after the functional spec
+	// change has landed.
+	if got := updated.Spec.Template.Annotations[tlsVersionKey]; got != "1" {
+		t.Errorf("expected the pending rotation marker to be preserved by the spec update, got %q", got)
+	}
 	storedTLS := &corev1.Secret{}
 	if err := client.Get(ctx, types.NamespacedName{Name: inst.Name + tlsSecretSuffix, Namespace: inst.Namespace}, storedTLS); err != nil {
 		t.Fatalf("failed to get the -tls secret: %v", err)
 	}
-	if got := updated.Spec.Template.Annotations[tlsVersionKey]; got != storedTLS.ResourceVersion {
-		t.Errorf("expected the tlsVersion marker %q after the unified update, got %q", storedTLS.ResourceVersion, got)
-	}
 
-	// Second reconcile: steady state — no further deployment update.
-	before := updated.ResourceVersion
+	// Second reconcile: the rotation handler records the current secret.
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: inst.Name, Namespace: inst.Namespace}}); err != nil {
 		t.Fatalf("unexpected error on the second reconcile: %v", err)
 	}
+	rolled := &apps.Deployment{}
+	if err := client.Get(ctx, depName, rolled); err != nil {
+		t.Fatalf("failed to get deployment after the rotation reconcile: %v", err)
+	}
+	if got := rolled.Spec.Template.Annotations[tlsContentHashKey]; got != secretDataHash(storedTLS) {
+		t.Errorf("expected the rotation markers to record the -tls content hash %q, got %q", secretDataHash(storedTLS), got)
+	}
+
+	// Third reconcile: steady state — no further deployment update.
+	before := rolled.ResourceVersion
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: inst.Name, Namespace: inst.Namespace}}); err != nil {
+		t.Fatalf("unexpected error on the third reconcile: %v", err)
+	}
 	stable := &apps.Deployment{}
 	if err := client.Get(ctx, depName, stable); err != nil {
-		t.Fatalf("failed to get deployment after the second reconcile: %v", err)
+		t.Fatalf("failed to get deployment after the third reconcile: %v", err)
 	}
 	if stable.ResourceVersion != before {
 		t.Error("expected no further deployment update once the spec and the rotation marker are reconciled")

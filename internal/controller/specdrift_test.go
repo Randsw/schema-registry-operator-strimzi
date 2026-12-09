@@ -216,8 +216,8 @@ func TestUpdateExistingDeploymentPatchesSpecDrift(t *testing.T) {
 		if !specChanged {
 			t.Fatal("expected specChanged=true for a stale spec hash")
 		}
-		if got := updated.Spec.Template.Annotations[tlsVersionKey]; got != "2000" {
-			t.Errorf("expected the tlsVersion marker to survive the spec patch at the current secret version %q, got %q", "2000", got)
+		if got := updated.Spec.Template.Annotations[tlsVersionKey]; got != "old-marker" {
+			t.Errorf("expected the rotation-owned tlsVersion marker to be preserved by the spec patch, got %q", got)
 		}
 	})
 }

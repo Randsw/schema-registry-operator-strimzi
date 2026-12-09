@@ -2294,28 +2294,15 @@ func (r *StrimziSchemaRegistryReconciler) updateExistingDeployment(
 		return nil, false, err
 	}
 	applyContentHashMarkers(desired, jksContentHash, saslUserContentHash, tlsContentHash)
-	// Preserve content-hash markers the desired build could not compute
-	// (secret recreation pending); rotation handlers own their lifecycle.
-	preservePodTemplateAnnotation(found, desired, jksContentHashKey)
-	preservePodTemplateAnnotation(found, desired, tlsContentHashKey)
-	preservePodTemplateAnnotation(found, desired, saslUserContentHashKey)
-
-	// Preserve the operator-managed rollout markers the desired build cannot
-	// determine because their secret is currently missing (recreation
-	// pending in the rotation handlers). buildDeploymentSpec records the
-	// secret's ResourceVersion whenever the secret exists, so a spec patch
-	// would otherwise drop the marker — and the next rotation check would
-	// see it missing and roll the pods a second time. When the secret
-	// exists, the desired value (the current ResourceVersion) is fresher and
-	// wins, so a pending rollout is never suppressed.
-	if instance.Spec.SecureHTTP && instance.Spec.TLSSecretName == "" && tlsResourceVersion == "" {
-		preservePodTemplateAnnotation(found, desired, tlsVersionKey)
-		preservePodTemplateAnnotation(found, desired, tlsContentHashKey)
-	}
-	if jksResourceVersion == "" &&
-		(auth.NeedsTruststore || auth.NeedsKeystore || clientAuthNeedsTruststoreSecret(instance, auth)) {
-		preservePodTemplateAnnotation(found, desired, jksVersionKey)
-		preservePodTemplateAnnotation(found, desired, jksContentHashKey)
+	// Rotation/rollout markers are owned exclusively by the rotation handlers.
+	// A spec patch must never reset them: the secret values read here can be
+	// a cache generation behind a rotation that just persisted newer markers,
+	// and rewriting them would start another rollout that fights the rotation.
+	for _, key := range []string{
+		jksVersionKey, tlsVersionKey, saslUserVersionKey,
+		jksContentHashKey, tlsContentHashKey, saslUserContentHashKey,
+	} {
+		preservePodTemplateAnnotation(found, desired, key)
 	}
 
 	// Compute desired spec hash
@@ -2463,12 +2450,13 @@ func podTemplateEqual(found, desired *v1.PodTemplateSpec) bool {
 	// Content-hash markers are rollout bookkeeping written by the rotation
 	// handlers, not part of the functional pod template. Comparing them here
 	// would make a missing marker look like spec drift and fight the handlers.
-	delete(live.Annotations, jksContentHashKey)
-	delete(live.Annotations, tlsContentHashKey)
-	delete(live.Annotations, saslUserContentHashKey)
-	delete(want.Annotations, jksContentHashKey)
-	delete(want.Annotations, tlsContentHashKey)
-	delete(want.Annotations, saslUserContentHashKey)
+	for _, key := range []string{
+		jksVersionKey, tlsVersionKey, saslUserVersionKey,
+		jksContentHashKey, tlsContentHashKey, saslUserContentHashKey,
+	} {
+		delete(live.Annotations, key)
+		delete(want.Annotations, key)
+	}
 	return equality.Semantic.DeepEqual(*live, *want)
 }
 

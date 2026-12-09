@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -11,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 )
 
 // The cluster-CA rotation scenario (plan §4.3 item 1) proves the F2 renewal
@@ -20,10 +22,11 @@ import (
 // TLSCertificateRenewed event and roll the Deployment without dropping the
 // Service (zero-downtime continuity).
 //
-// The rotation is simulated by bumping the resourceVersion of the
-// <cluster>-cluster-ca-cert secret: the operator detects rotations through
-// that version, and a real Strimzi CA rotation would invalidate the Kafka TLS
-// material of the running cluster.
+// The rotation is simulated by changing the data of the
+// <cluster>-cluster-ca-cert secret (a duplicate of the same CA certificate is
+// appended): the operator detects rotations through content hashes, a
+// metadata-only resourceVersion bump is a deliberate no-op, and a real Strimzi
+// CA rotation would invalidate the Kafka TLS material of the running cluster.
 var _ = Describe("StrimziSchemaRegistry e2e cluster CA rotation scenario", Ordered, Serial, func() {
 	// The fixture is built in BeforeAll: scenario is populated by BeforeSuite,
 	// which runs after the spec tree (and this Describe body) is constructed.
@@ -65,14 +68,14 @@ var _ = Describe("StrimziSchemaRegistry e2e cluster CA rotation scenario", Order
 		beforeTLSVersion := before.Annotations[caVersionAnnotationKey]
 		beforeKeystore := before.Data["tls-keystore.jks"]
 
-		By("simulating a Strimzi cluster CA rotation by bumping the CA cert secret version")
-		bumpSecretVersion(ctx, scenario.ClusterName+"-cluster-ca-cert", "e2e.randsw.code/ca-rotation")
+		By("simulating a Strimzi cluster CA publication by changing the CA cert data")
+		bumpClusterCACertData(ctx, scenario.ClusterName+"-cluster-ca-cert")
 
 		By("waiting for the operator to renew the REST API TLS secret")
 		// The recorded CA version is compared against the CA cert secret's
-		// CURRENT version rather than the version right after the bump: Strimzi
-		// may rewrite its own CA secret (bumping the version again) before the
-		// operator reconciles, and the operator always records the latest one.
+		// CURRENT version rather than the version right after the data change:
+		// Strimzi may rewrite its own CA secret before the operator reconciles,
+		// and the operator always records the latest one.
 		var renewed *corev1.Secret
 		Eventually(func(g Gomega) {
 			current := &corev1.Secret{}
@@ -129,3 +132,31 @@ var _ = Describe("StrimziSchemaRegistry e2e cluster CA rotation scenario", Order
 		fixture.verifyRoundTrip(ca, nil)
 	})
 })
+
+// bumpClusterCACertData simulates a CA publication without changing the
+// signing identity: it appends a duplicate of the current certificate to the
+// ca.crt bundle. The Secret data (and therefore the content hash) changes, so
+// rotation triggers fire, while the same CA still signs and verifies the
+// renewed REST certificate. A metadata-only resourceVersion bump is
+// intentionally no longer sufficient (M-5).
+func bumpClusterCACertData(ctx context.Context, name string) {
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		secret := &corev1.Secret{}
+		if err := k8sClient.Get(ctx, types.NamespacedName{
+			Name:      name,
+			Namespace: scenario.Namespace,
+		}, secret); err != nil {
+			return err
+		}
+		current := secret.Data["ca.crt"]
+		if len(current) == 0 {
+			return fmt.Errorf("cluster CA cert secret %s/%s has no ca.crt", scenario.Namespace, name)
+		}
+		bundle := make([]byte, 0, len(current)*2)
+		bundle = append(bundle, current...)
+		bundle = append(bundle, current...)
+		secret.Data["ca.crt"] = bundle
+		return k8sClient.Update(ctx, secret)
+	})
+	Expect(err).NotTo(HaveOccurred(), "failed to change the cluster CA certificate data")
+}
