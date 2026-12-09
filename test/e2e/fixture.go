@@ -252,13 +252,11 @@ func deleteSecretIfExists(ctx context.Context, name string) {
 		"failed to delete the secret %s/%s: %v", scenario.Namespace, name, err)
 }
 
-// bumpSecretVersion changes a secret's metadata without touching its data and
-// returns the new resourceVersion. The operator detects Strimzi CA and
-// KafkaUser credential rotations through the secret's resourceVersion, so this
-// simulates a rotation from the operator's point of view while keeping the live
-// Kafka TLS/SCRAM material valid (a real CA rotation would break the running
-// Kafka cluster).
-func bumpSecretVersion(ctx context.Context, secretName, annotationKey string) string {
+// bumpSecretData changes a non-credential data key on a Secret and returns the
+// new resourceVersion. Rotation decisions now use content hashes (M-5), so a
+// metadata-only version bump is deliberately a no-op; this helper changes the
+// hash without altering the live Kafka TLS/SCRAM material used by the pods.
+func bumpSecretData(ctx context.Context, secretName, key string) string {
 	var updated string
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		secret := &corev1.Secret{}
@@ -268,17 +266,17 @@ func bumpSecretVersion(ctx context.Context, secretName, annotationKey string) st
 		}, secret); err != nil {
 			return err
 		}
-		if secret.Annotations == nil {
-			secret.Annotations = map[string]string{}
+		if secret.Data == nil {
+			secret.Data = map[string][]byte{}
 		}
-		secret.Annotations[annotationKey] = fmt.Sprintf("%d", time.Now().UnixNano())
+		secret.Data[key] = []byte(fmt.Sprintf("%d", time.Now().UnixNano()))
 		if err := k8sClient.Update(ctx, secret); err != nil {
 			return err
 		}
 		updated = secret.ResourceVersion
 		return nil
 	})
-	Expect(err).NotTo(HaveOccurred(), "failed to bump the secret %s/%s", scenario.Namespace, secretName)
+	Expect(err).NotTo(HaveOccurred(), "failed to change the Secret data")
 	return updated
 }
 

@@ -73,13 +73,13 @@ var _ = Describe("StrimziSchemaRegistry e2e SASL truststore rotation scenario", 
 		beforeJKSVersion := before.ResourceVersion
 		beforeCAVersion := before.Annotations[caVersionAnnotationKey]
 
-		By("simulating a cluster CA rotation by bumping the CA cert secret version")
-		bumpSecretVersion(ctx, scenario.ClusterName+"-cluster-ca-cert", "e2e.randsw.code/sasl-ca-rotation")
+		By("simulating a CA input change by staling the truststore hash and refreshing the CA secret event")
+		simulateCARotationTrigger(ctx, jksSecretName, scenario.ClusterName+"-cluster-ca-cert")
 
 		By("waiting for the truststore-only rebuild")
 		// Compare against the CA cert secret's CURRENT version (see the
-		// cluster CA rotation scenario): Strimzi may rewrite its own CA secret
-		// after the bump, and the operator records whichever version it sees.
+		// cluster CA rotation scenario): the simulated event bumps the CA
+		// secret version, and the operator records whichever version it sees.
 		var rebuilt *corev1.Secret
 		Eventually(func(g Gomega) {
 			current := &corev1.Secret{}
@@ -126,8 +126,8 @@ var _ = Describe("StrimziSchemaRegistry e2e SASL truststore rotation scenario", 
 		Expect(beforeUserVersion).NotTo(BeEmpty(),
 			"the deployment must record the KafkaUser secret version from creation")
 
-		By("simulating a SCRAM credential rotation by bumping the KafkaUser secret version")
-		bumpSecretVersion(ctx, fixture.Name, "e2e.randsw.code/sasl-credential-rotation")
+		By("simulating a credential data change without invalidating the live SCRAM password")
+		bumpSecretData(ctx, fixture.Name, "e2e.randsw.code/rotation-marker")
 
 		By("waiting for the deployment to record a rotated SASL secret version")
 		// The annotation is not pinned to one resourceVersion: Strimzi's user

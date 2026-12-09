@@ -137,11 +137,11 @@ var _ = Describe("StrimziSchemaRegistry e2e cluster CA rotation scenario", Order
 // CA input hash, then adds a harmless annotation to the cluster CA cert Secret
 // to generate the watch event that enqueues reconciliation. The CA payload is
 // never modified, so Strimzi and the running Kafka TLS material stay healthy.
-func simulateCARotationTrigger(ctx context.Context, tlsSecretName, caCertSecretName string) {
+func simulateCARotationTrigger(ctx context.Context, managedSecretName, caCertSecretName string) {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		secret := &corev1.Secret{}
 		if err := k8sClient.Get(ctx, types.NamespacedName{
-			Name:      tlsSecretName,
+			Name:      managedSecretName,
 			Namespace: scenario.Namespace,
 		}, secret); err != nil {
 			return err
@@ -152,7 +152,7 @@ func simulateCARotationTrigger(ctx context.Context, tlsSecretName, caCertSecretN
 		secret.Annotations[caInputHashAnnotationKey] = "stale-e2e-trigger"
 		return k8sClient.Update(ctx, secret)
 	})
-	Expect(err).NotTo(HaveOccurred(), "failed to stale the managed TLS CA input hash")
+	Expect(err).NotTo(HaveOccurred(), "failed to stale the managed Secret CA input hash")
 
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		secret := &corev1.Secret{}
