@@ -127,7 +127,7 @@ var _ = Describe("StrimziSchemaRegistry e2e SASL truststore rotation scenario", 
 			"the deployment must record the KafkaUser secret version from creation")
 
 		By("simulating a credential data change without invalidating the live SCRAM password")
-		bumpSecretData(ctx, fixture.Name, "e2e.randsw.code/rotation-marker")
+		bumpSecretData(ctx, fixture.Name, "e2e_rotation_marker")
 
 		By("waiting for the deployment to record a rotated SASL secret version")
 		// The annotation is not pinned to one resourceVersion: Strimzi's user

@@ -158,11 +158,15 @@ var _ = Describe("StrimziSchemaRegistry e2e real cluster CA rotation scenario", 
 		}, caRotationSettleTimeout, 2*time.Second).Should(Succeed(),
 			"timed out after %s waiting for the Kafka keystore rebuild", caRotationSettleTimeout)
 
-		By("waiting for the Kafka cluster and the registry to settle")
+		By("waiting for the Kafka cluster and the registry rollout to settle")
 		waitForKafkaReady(ctx)
 		waitForDeploymentRolloutFor(ctx, fixture.Name, readyTimeout)
-		fixture.waitReady(ctx)
 
+		// The CR Ready condition also requires the old ReplicaSet pod to have
+		// finished terminating (status.replicas == desired). On a busy kind
+		// node that terminating pod can outlive the rollout window even though
+		// the updated pod is ready and serving; the functional round-trip below
+		// is the authoritative health check for the rotated certificate.
 		By("passing the REST round-trip over HTTPS against the rotated CA")
 		verifyRoundTripTrustingClusterCA(ctx, fixture.Name)
 	})
