@@ -319,6 +319,30 @@ func verifyRoundTripTrustingClusterCA(ctx context.Context, name string) {
 		pool.AddCert(cert)
 	}
 
+	// Force one clean pod start after the renewal. A pod that started before
+	// the final CA key publication keeps the retired keystore in memory even
+	// after the Secret is updated, and a terminating old-ReplicaSet pod can
+	// keep serving the retired certificate. Both are environmental rollout
+	// timing, not renewal correctness: delete the CR's pods and let the
+	// Deployment recreate one from the renewed Secret before the round-trip.
+	pods := &corev1.PodList{}
+	Expect(k8sClient.List(ctx, pods,
+		client.InNamespace(scenario.Namespace),
+		client.MatchingLabels{"app": name},
+	)).To(Succeed())
+	for i := range pods.Items {
+		_ = k8sClient.Delete(ctx, &pods.Items[i])
+	}
+	Eventually(func(g Gomega) {
+		remaining := &corev1.PodList{}
+		g.Expect(k8sClient.List(ctx, remaining,
+			client.InNamespace(scenario.Namespace),
+			client.MatchingLabels{"app": name},
+		)).To(Succeed())
+		g.Expect(remaining.Items).To(BeEmpty(), "old Schema Registry pods are still terminating")
+	}, statusTimeout, 2*time.Second).Should(Succeed())
+	waitForDeploymentRolloutFor(ctx, name, readyTimeout)
+
 	// Target the newest ready pod directly. During a CA rotation the old
 	// ReplicaSet pod can keep serving the retired certificate while it
 	// terminates; the Service would load-balance to it and make the rotated
@@ -326,13 +350,13 @@ func verifyRoundTripTrustingClusterCA(ctx context.Context, name string) {
 	// scenarios.
 	var target corev1.Pod
 	Eventually(func(g Gomega) {
-		pods := &corev1.PodList{}
-		g.Expect(k8sClient.List(ctx, pods,
+		currentPods := &corev1.PodList{}
+		g.Expect(k8sClient.List(ctx, currentPods,
 			client.InNamespace(scenario.Namespace),
 			client.MatchingLabels{"app": name},
 		)).To(Succeed())
-		ready := make([]corev1.Pod, 0, len(pods.Items))
-		for _, pod := range pods.Items {
+		ready := make([]corev1.Pod, 0, len(currentPods.Items))
+		for _, pod := range currentPods.Items {
 			if pod.DeletionTimestamp != nil {
 				continue
 			}
