@@ -325,17 +325,20 @@ func verifyRoundTripTrustingClusterCA(ctx context.Context, name string) {
 	// keep serving the retired certificate. Both are environmental rollout
 	// timing, not renewal correctness: delete the CR's pods and let the
 	// Deployment recreate one from the renewed Secret before the round-trip.
-	restartedAfter := time.Now()
+	oldUIDs := map[types.UID]struct{}{}
 	pods := &corev1.PodList{}
 	Expect(k8sClient.List(ctx, pods,
 		client.InNamespace(scenario.Namespace),
 		client.MatchingLabels{"app": name},
 	)).To(Succeed())
 	for i := range pods.Items {
+		oldUIDs[pods.Items[i].UID] = struct{}{}
 		_ = k8sClient.Delete(ctx, &pods.Items[i])
 	}
 
-	// Wait for a ready pod created by the Deployment after the restart.
+	// Wait for a ready pod created by the Deployment after the restart. Use
+	// UIDs rather than timestamps so runner/API clock differences cannot make
+	// a freshly created pod look old.
 	var target corev1.Pod
 	Eventually(func(g Gomega) {
 		currentPods := &corev1.PodList{}
@@ -344,7 +347,10 @@ func verifyRoundTripTrustingClusterCA(ctx context.Context, name string) {
 			client.MatchingLabels{"app": name},
 		)).To(Succeed())
 		for _, pod := range currentPods.Items {
-			if pod.DeletionTimestamp != nil || !pod.CreationTimestamp.After(restartedAfter) {
+			if pod.DeletionTimestamp != nil {
+				continue
+			}
+			if _, old := oldUIDs[pod.UID]; old {
 				continue
 			}
 			for _, condition := range pod.Status.Conditions {
