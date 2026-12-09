@@ -108,15 +108,9 @@ var _ = Describe("StrimziSchemaRegistry e2e real cluster CA rotation scenario", 
 		By("waiting until the renewed CA private key is the active signing key")
 		waitForRotatedCAKey(ctx, renewedCACerts)
 
-		// Strimzi persists the rotated CA certificate bundle and the rotated CA
-		// private key in two separate secrets, and their write order is not part
-		// of Strimzi's contract. Bumping the CA cert secret version once after
-		// both carry the rotated material guarantees a reconcile that observes
-		// the final CA state, so the renewal assertion below is deterministic
-		// instead of racing Strimzi's internal write order. The certificate the
-		// operator signs is still the genuinely rotated CA.
-		By("triggering a reconcile against the final rotated CA material")
-		bumpSecretVersion(ctx, scenario.ClusterName+"-cluster-ca-cert", "e2e.randsw.code/real-ca-rotation")
+		// No manual version bump: the operator tracks both the CA certificate
+		// and key inputs, and the Secret watches must drive convergence to a
+		// certificate signed by the new CA naturally (H-7/M-5).
 
 		By("waiting for the operator to renew the REST API TLS secret from the new CA")
 		Eventually(func(g Gomega) {
