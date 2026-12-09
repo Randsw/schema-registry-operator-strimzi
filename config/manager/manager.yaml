@@ -87,15 +87,17 @@ spec:
             port: 8081
           initialDelaySeconds: 5
           periodSeconds: 10
-        # TODO(user): Configure the resources accordingly based on the project requirements.
-        # More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+        # Keep these in sync with helm-chart/ssr-operator/values.yaml
+        # (image.resources): certificate generation is bursty and 128Mi was
+        # OOM-killing the operator mid-reconcile. TestOperatorResourceParity
+        # fails when the two manifests drift.
         resources:
           limits:
             cpu: 500m
-            memory: 128Mi
+            memory: 512Mi
           requests:
             cpu: 10m
-            memory: 64Mi
+            memory: 256Mi
       serviceAccountName: controller-manager
       volumes:
       - name: temp-volume

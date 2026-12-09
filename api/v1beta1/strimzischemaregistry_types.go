@@ -146,9 +146,11 @@ type StrimziSchemaRegistrySpec struct {
 	// spec.mastereligibility applies to every replica of this CR). The
 	// advertised host.name is resolved per pod through the downward API
 	// (status.podIP), so each replica advertises a unique address.
-	// Defaults to 1.
+	//
+	// When unset, the operator starts with one replica but does not pin the
+	// count: manual scaling (kubectl scale, HPA) is preserved. Setting this
+	// field makes the CR the source of truth and the operator enforces it.
 	// +optional
-	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=1
 	Replicas *int32 `json:"replicas,omitempty"`
 

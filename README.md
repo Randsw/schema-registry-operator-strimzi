@@ -482,7 +482,8 @@ was upgraded from a 32-bit to a 64-bit FNV digest, rewriting every stored value 
 Phase 4 features:
 
 - `spec.replicas` is now available: the operator renders a multi-replica
-  Schema Registry Deployment when it is set (default 1). See
+  Schema Registry Deployment when it is set. When unset, the operator starts
+  one replica without pinning the count. See
   [Replicas and HA](#replicas-and-ha) for the supported combinations and the
   `securehttp` caveat.
 - The helm chart gained `rbac.namespaceScoped` (default `false`): when true,
@@ -546,14 +547,23 @@ update dashboards and alerts to
 
 ### Replicas and HA
 
-`spec.replicas` (optional, default `1`, minimum `1`) controls the number of
-Schema Registry replicas the operator renders:
+`spec.replicas` (optional, minimum `1`) controls the number of Schema Registry
+replicas the operator renders. When the field is omitted the operator starts
+one replica but does **not** pin the count, so a later manual scale or HPA
+change is preserved:
 
 ```yaml
 spec:
   # ...
   replicas: 2
 ```
+
+> **Migration note (replica defaulting):** earlier CRDs defaulted `replicas` to
+> `1`, which made an omitted field indistinguishable from an explicit pin and
+> reverted manual scaling. The default has been removed. CRs that explicitly
+> contain `replicas: 1` remain pinned; remove the field from the manifest if
+> the Deployment should stay manually scalable. CRD defaulting is applied on
+> read, so CRs that never set the field are not rewritten.
 
 - Every replica runs the same configuration rendered from the CR. Changing
   `spec.replicas` changes the Deployment spec hash, so the Deployment is
