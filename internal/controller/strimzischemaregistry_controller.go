@@ -509,6 +509,15 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{}, err
 	}
 
+	// C-1: a same-name Deployment that is not controlled by this exact CR is
+	// a hard conflict. Never update it, roll it, or migrate its selector.
+	if _, err = r.ensureManagedBy(instance, found, "Deployment", ownershipPolicyRejectUnowned); err != nil {
+		logger.Error(err, "Refusing to modify a Deployment not owned by this StrimziSchemaRegistry")
+		monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+		r.setReconcileErrorStatus(ctx, instance, origStatus, logger, err)
+		return ctrl.Result{}, err
+	}
+
 	// Deployment exists — reconcile spec changes BEFORE the rotation
 	// handlers. The rotation handlers patch mounts and rollout annotations on
 	// the live Deployment; running them first would patch the STALE spec and
@@ -633,33 +642,19 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 
 	// F5: a pre-existing Service named after the CR must not be silently
 	// taken over from another controller. A foreign-owned Service is a hard
-	// conflict: reconciliation fails with a ReconcileError and the Service is
-	// left untouched. An unowned Service is adopted explicitly — the
-	// controller reference is set exactly like createService does for
-	// operator-created Services — and the adoption is announced with a
-	// Warning event. An already owned Service is updated normally below.
-	if owner := metav1.GetControllerOf(foundSvc); owner != nil && owner.UID != instance.UID {
-		err = fmt.Errorf("service %s/%s is controlled by %s %q (uid %s); refusing to adopt or modify it — rename the Service or the StrimziSchemaRegistry so the operator can manage its own",
-			foundSvc.Namespace, foundSvc.Name, owner.Kind, owner.Name, owner.UID)
-		logger.Error(err, "Refusing to adopt a Service owned by another controller")
+	// conflict; an unowned Service is the one managed kind the operator still
+	// adopts explicitly (see ownership.go), and the adoption is announced.
+	serviceAdopted, err := r.ensureManagedBy(instance, foundSvc, "Service", ownershipPolicyAdoptUnowned)
+	if err != nil {
+		logger.Error(err, "Refusing to adopt or modify the Service")
 		monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
 		r.setReconcileErrorStatus(ctx, instance, origStatus, logger, err)
 		return ctrl.Result{}, err
 	}
-	serviceAdopted := false
-	if owner := metav1.GetControllerOf(foundSvc); owner == nil {
-		if err := ctrl.SetControllerReference(instance, foundSvc, r.Scheme); err != nil {
-			logger.Error(err, "Failed to set the controller reference on the adopted Service")
-			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-			r.setReconcileErrorStatus(ctx, instance, origStatus, logger, err)
-			return ctrl.Result{}, err
-		}
-		serviceAdopted = true
-		if r.Recorder != nil {
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ServiceAdopted", "Adopt",
-				"Service %s/%s already existed without a controller owner; the operator adopted it and set its controller reference",
-				instance.Namespace, instance.Name)
-		}
+	if serviceAdopted && r.Recorder != nil {
+		r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ServiceAdopted", "Adopt",
+			"Service %s/%s already existed without a controller owner; the operator adopted it and set its controller reference",
+			instance.Namespace, instance.Name)
 	}
 
 	// Service exists — reconcile spec changes (e.g., SecureHTTP changed)
@@ -671,40 +666,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{}, err
 	}
 
-	// Compare service type, ports, labels, and annotations to detect changes.
-	serviceChanged := foundSvc.Spec.Type != desiredSvc.Spec.Type
-	if len(foundSvc.Spec.Ports) != len(desiredSvc.Spec.Ports) {
-		serviceChanged = true
-	} else {
-		for i, desiredPort := range desiredSvc.Spec.Ports {
-			existingPort := foundSvc.Spec.Ports[i]
-			// NodePort is compared only when the desired spec pins one; when
-			// unset, the API server allocates a node port into the existing
-			// spec and that allocation must not be treated as drift.
-			nodePortChanged := desiredPort.NodePort != 0 && existingPort.NodePort != desiredPort.NodePort
-			// TargetPort is compared as a whole so a named target port
-			// (StrVal) drifts just like a numeric one (IntVal), and Protocol
-			// is compared so a manual protocol edit is corrected too.
-			if existingPort.Port != desiredPort.Port ||
-				existingPort.TargetPort != desiredPort.TargetPort ||
-				existingPort.Name != desiredPort.Name ||
-				existingPort.Protocol != desiredPort.Protocol ||
-				nodePortChanged {
-				serviceChanged = true
-				break
-			}
-		}
-	}
-	if !equality.Semantic.DeepEqual(foundSvc.Labels, desiredSvc.Labels) {
-		serviceChanged = true
-	}
-	// Only operator-managed annotations are compared: foreign annotations are
-	// preserved on update and must not mark the Service as drifted (which
-	// would cause an endless update loop, since the update never removes
-	// them).
-	if serviceAnnotationsDrifted(foundSvc.Annotations, desiredSvc.Annotations) {
-		serviceChanged = true
-	}
+	serviceChanged := serviceSpecDrifted(foundSvc, desiredSvc)
 
 	if serviceAdopted || serviceChanged {
 		if serviceChanged {
@@ -716,6 +678,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		// the service does not drop the allocation.
 		foundSvc.Spec.Ports = mergeServicePorts(desiredSvc.Spec.Type, desiredSvc.Spec.Ports, foundSvc.Spec.Ports)
 		foundSvc.Spec.Type = desiredSvc.Spec.Type
+		foundSvc.Spec.Selector = desiredSvc.Spec.Selector
 		foundSvc.Labels = desiredSvc.Labels
 		// Merge instead of overwrite so annotations set by users or other
 		// controllers (cloud LoadBalancer, ExternalDNS) survive the update;
@@ -951,6 +914,11 @@ func (r *StrimziSchemaRegistryReconciler) handleMTLSSecretRotation(
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
+	if _, ownerErr := r.ensureManagedBy(instance, curr_secret, "Secret", ownershipPolicyRejectUnowned); ownerErr != nil {
+		logger.Error(ownerErr, "Refusing to use a JKS secret not owned by this StrimziSchemaRegistry")
+		return ctrl.Result{}, ownerErr
+	}
+	dataInvalid := !managedSecretDigestIntact(curr_secret) || validateManagedMTLSSecretData(curr_secret) != nil
 
 	// Get user secret
 	err = r.Get(ctx, types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}, userSecret)
@@ -974,7 +942,7 @@ func (r *StrimziSchemaRegistryReconciler) handleMTLSSecretRotation(
 		clusterCASecretChanged = true
 	}
 
-	if !userSecretChanged && !clusterCASecretChanged {
+	if !userSecretChanged && !clusterCASecretChanged && !dataInvalid {
 		// No secret churn — but the Deployment rollout may still be pending
 		// after a failed Deployment update (e.g. a 409 Conflict): drive the
 		// check from the pod-template annotation instead of the secret's
@@ -988,10 +956,20 @@ func (r *StrimziSchemaRegistryReconciler) handleMTLSSecretRotation(
 		}
 		return ctrl.Result{}, nil
 	}
+	if dataInvalid {
+		logger.Info("JKS secret content is corrupt or tampered with; regenerating it in place", "Secret.Name", instance.Name+jksSecretSuffix)
+	}
 
 	var newSecret *v1.Secret
 	var newSecretCreated bool
-	if userSecretChanged && clusterCASecretChanged {
+	if dataInvalid {
+		newSecret, newSecretCreated, err = r.createSecret(instance, ctx, logger, strimziClusterName,
+			CAsecret, userSecret, auth)
+		if err != nil {
+			logger.Error(err, "Failed to rebuild corrupt jks secret")
+			return ctrl.Result{}, err
+		}
+	} else if userSecretChanged && clusterCASecretChanged {
 		newSecret, newSecretCreated, err = r.createSecret(instance, ctx, logger, strimziClusterName,
 			CAsecret, userSecret, auth)
 		if err != nil {
@@ -1078,7 +1056,14 @@ func (r *StrimziSchemaRegistryReconciler) handleSASLSecretRotation(
 			logger.Error(err, "Failed to get jks secret for SASL_SSL rotation")
 			return ctrl.Result{}, err
 		}
-		if errors.IsNotFound(err) || curr_secret.Annotations[CAVersionKey] != CAsecret.ResourceVersion {
+		if errors.IsNotFound(err) {
+			clusterCASecretChanged = true
+		} else if _, ownerErr := r.ensureManagedBy(instance, curr_secret, "Secret", ownershipPolicyRejectUnowned); ownerErr != nil {
+			logger.Error(ownerErr, "Refusing to use a JKS secret not owned by this StrimziSchemaRegistry")
+			return ctrl.Result{}, ownerErr
+		} else if curr_secret.Annotations[CAVersionKey] != CAsecret.ResourceVersion ||
+			!managedSecretDigestIntact(curr_secret) ||
+			validateManagedTruststoreSecretData(curr_secret) != nil {
 			clusterCASecretChanged = true
 		} else {
 			// Up-to-date truststore secret: kept for the annotation-driven
@@ -1222,6 +1207,9 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSASLUserSecret(
 		logger.Error(err, "Failed to get deployment after KafkaUser secret changed")
 		return nil, err
 	}
+	if _, err := r.ensureManagedBy(instance, dep, "Deployment", ownershipPolicyRejectUnowned); err != nil {
+		return nil, err
+	}
 	if dep.Spec.Template.Annotations == nil {
 		dep.Spec.Template.Annotations = make(map[string]string)
 	}
@@ -1257,6 +1245,9 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSecretVersion(
 			// Nothing to roll before the Deployment exists.
 			return false, nil
 		}
+		return false, err
+	}
+	if _, err := r.ensureManagedBy(instance, dep, "Deployment", ownershipPolicyRejectUnowned); err != nil {
 		return false, err
 	}
 	current := ""
@@ -1383,11 +1374,13 @@ func (r *StrimziSchemaRegistryReconciler) mapStrimziResourceToRequests(ctx conte
 //     material the CA secrets do not carry), so the namespace-wide name-path
 //     List is skipped for them.
 func (r *StrimziSchemaRegistryReconciler) mapSecretToRequests(ctx context.Context, obj client.Object) []reconcile.Request {
-	if owner := metav1.GetControllerOf(obj); owner != nil && owner.Kind == "StrimziSchemaRegistry" {
+	if owner := metav1.GetControllerOf(obj); owner != nil &&
+		owner.Kind == "StrimziSchemaRegistry" &&
+		owner.APIVersion == strimziregistryoperatorv1beta1.GroupVersion.String() {
 		// Operator-owned output secret: Create/Update events never reach this
-		// point (secretWatchPredicate filters them out). Delete events must
-		// re-trigger reconciliation so the secret is recreated; the owner
-		// reference names the CR to enqueue.
+		// point unless their data changed (secretWatchPredicate). Delete
+		// events must re-trigger reconciliation so the secret is recreated;
+		// the owner reference names the CR to enqueue.
 		return []reconcile.Request{{
 			NamespacedName: types.NamespacedName{Name: owner.Name, Namespace: obj.GetNamespace()},
 		}}
@@ -1479,14 +1472,33 @@ func (r *StrimziSchemaRegistryReconciler) mapSecretToRequests(ctx context.Contex
 func secretWatchPredicate() predicate.Funcs {
 	operatorControlled := func(obj client.Object) bool {
 		owner := metav1.GetControllerOf(obj)
-		return owner != nil && owner.Kind == "StrimziSchemaRegistry"
+		return owner != nil &&
+			owner.Kind == "StrimziSchemaRegistry" &&
+			owner.APIVersion == strimziregistryoperatorv1beta1.GroupVersion.String()
 	}
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool {
 			return !operatorControlled(e.Object)
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			return !operatorControlled(e.ObjectNew)
+			// Uncontrolled (user/Strimzi) secrets always flow. For an
+			// operator-controlled secret, only a data change is interesting:
+			// this lets manual corruption enqueue reconciliation (H-2) while
+			// metadata-only updates and the operator's own no-op writes do
+			// not form a reconcile loop. An ownership transition is also
+			// surfaced so a stripped owner reference is noticed.
+			if !operatorControlled(e.ObjectNew) {
+				return true
+			}
+			if !operatorControlled(e.ObjectOld) {
+				return true
+			}
+			oldSecret, oldOK := e.ObjectOld.(*v1.Secret)
+			newSecret, newOK := e.ObjectNew.(*v1.Secret)
+			if !oldOK || !newOK {
+				return true
+			}
+			return !equality.Semantic.DeepEqual(oldSecret.Data, newSecret.Data)
 		},
 		// Deletions are never self-triggered: the operator recreates a deleted
 		// output secret instead of deleting it, so every Delete event is
@@ -1610,6 +1622,10 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 		result, err := r.recreateMissingTLSSecret(ctx, instance, logger, strimziClusterName)
 		return result, 0, err
 	}
+	if _, ownerErr := r.ensureManagedBy(instance, tlsSecret, "Secret", ownershipPolicyRejectUnowned); ownerErr != nil {
+		logger.Error(ownerErr, "Refusing to use a REST API TLS secret not owned by this StrimziSchemaRegistry")
+		return ctrl.Result{}, 0, ownerErr
+	}
 	// F2: renew when the cluster CA that signed the certificate has rotated,
 	// independent of the Kafka auth mode and of the certificate's expiry
 	// date. The signing CA cert secret's resourceVersion is recorded on the
@@ -1642,24 +1658,26 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 			"RecordedCAVersion", tlsSecret.Annotations[CAVersionKey],
 			"CurrentCAVersion", caCertSecret.ResourceVersion)
 		renewReason = fmt.Sprintf("cluster CA secret %s changed", strimziClusterName+clusterCASuffix)
+	} else if validationErr := validateManagedTLSSecret(tlsSecret); validationErr != nil {
+		// H-2: malformed or tampered managed material must be regenerated in
+		// place, not logged and skipped until the next source rotation.
+		logger.Info("REST API TLS secret is invalid; regenerating it in place", "Reason", validationErr)
+		renewReason = fmt.Sprintf("REST API TLS secret is invalid: %v", validationErr)
 	} else {
 		keystore := tlsSecret.Data["tls-keystore.jks"]
-		password, ok := tlsSecret.Data["keystore_password"]
-		if len(keystore) == 0 || !ok {
-			logger.Info("REST API TLS secret has no keystore material; skipping expiry check")
-			return ctrl.Result{}, jitteredRecheckInterval(tlsCertRecheckInterval), nil
-		}
+		password := tlsSecret.Data["keystore_password"]
 
 		cp := certprocessor.NewCertProcessor(logger)
 		notAfter, err := cp.KeystoreCertExpiry(ctx, keystore, string(password))
-		if err != nil {
-			// A malformed keystore must not block reconciliation; log and
-			// skip, but keep the periodic recheck so the cert is inspected
-			// again even without watch events.
-			logger.Error(err, "Failed to read REST API TLS certificate expiry; skipping renewal check")
-			return ctrl.Result{}, jitteredRecheckInterval(tlsCertRecheckInterval), nil
-		}
-		if time.Until(notAfter) > tlsCertRenewalThreshold {
+		switch {
+		case err != nil:
+			// H-2: a malformed certificate must be regenerated in place. The
+			// structural JKS validation above already caught truncation and
+			// password damage; this also covers an entry that decodes but has
+			// no usable certificate.
+			logger.Info("Failed to read REST API TLS certificate expiry; regenerating the secret", "Reason", err)
+			renewReason = fmt.Sprintf("REST API TLS certificate is unusable: %v", err)
+		case time.Until(notAfter) > tlsCertRenewalThreshold:
 			// Valid outside the renewal window: schedule the next check so the
 			// renewal happens on time even if no watch event ever fires again.
 			// An already-expired or near-expiry certificate (time.Until <=
@@ -1676,11 +1694,11 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 				return ctrl.Result{RequeueAfter: time.Second}, 0, nil
 			}
 			return ctrl.Result{}, certRecheckInterval(notAfter), nil
+		default:
+			logger.Info("REST API TLS certificate is close to expiry, renewing",
+				"NotAfter", notAfter.Format(time.RFC3339), "Threshold", tlsCertRenewalThreshold.String())
+			renewReason = fmt.Sprintf("REST API TLS certificate expires at %s", notAfter.Format(time.RFC3339))
 		}
-
-		logger.Info("REST API TLS certificate is close to expiry, renewing",
-			"NotAfter", notAfter.Format(time.RFC3339), "Threshold", tlsCertRenewalThreshold.String())
-		renewReason = fmt.Sprintf("REST API TLS certificate expires at %s", notAfter.Format(time.RFC3339))
 	}
 
 	newSecret, exists, err := r.createTLSSecret(instance, ctx, logger, strimziClusterName)
@@ -1825,6 +1843,10 @@ func (r *StrimziSchemaRegistryReconciler) handleUserTLSSecretRotation(
 			return ctrl.Result{}, nil
 		}
 		logger.Error(err, "Failed to get deployment for user TLS secret rotation")
+		return ctrl.Result{}, err
+	}
+	if _, err := r.ensureManagedBy(instance, dep, "Deployment", ownershipPolicyRejectUnowned); err != nil {
+		logger.Error(err, "Refusing to roll a Deployment not owned by this StrimziSchemaRegistry")
 		return ctrl.Result{}, err
 	}
 	// Regenerate the derived JKS secret when the user secret is a PEM

@@ -211,6 +211,7 @@ func (r *StrimziSchemaRegistryReconciler) buildDerivedJKSSecret(
 			"key_password":      []byte(keystorePassword),
 		},
 	}
+	stampManagedSecretDigest(derived)
 	if err := ctrl.SetControllerReference(instance, derived, r.Scheme); err != nil {
 		logger.Error(err, "Failed to set StrimziSchemaRegistry instance as the owner and controller")
 		return nil, err
@@ -238,12 +239,12 @@ func (r *StrimziSchemaRegistryReconciler) ensureDerivedJKSSecret(
 	existing := &v1.Secret{}
 	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: instance.Namespace}, existing)
 	if err == nil {
-		if owner := metav1.GetControllerOf(existing); owner == nil {
-			return fmt.Errorf("derived TLS secret %q already exists but is not controlled by a StrimziSchemaRegistry; delete it so the operator can manage it", name)
-		} else if owner.Kind != "StrimziSchemaRegistry" || owner.Name != instance.Name {
-			return fmt.Errorf("derived TLS secret %q already exists and is controlled by %s %q; delete it or choose a different spec.tlssecretname", name, owner.Kind, owner.Name)
+		if _, ownerErr := r.ensureManagedBy(instance, existing, "Secret", ownershipPolicyRejectUnowned); ownerErr != nil {
+			return ownerErr
 		}
-		if existing.Annotations[userSecretVersionKey] == userSecret.ResourceVersion {
+		if existing.Annotations[userSecretVersionKey] == userSecret.ResourceVersion &&
+			managedSecretDigestIntact(existing) &&
+			validateManagedDerivedJKSSecretData(existing) == nil {
 			logger.V(1).Info("Derived JKS secret is up-to-date", "Secret.Name", name)
 			return nil
 		}
