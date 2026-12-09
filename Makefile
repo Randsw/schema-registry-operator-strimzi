@@ -173,6 +173,23 @@ lint: golangci-lint ## Run golangci-lint linter
 lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
 	$(GOLANGCI_LINT) run --fix
 
+##@ Phase 0 change control
+
+# Both targets are read-only audits. They require an explicit namespace so a
+# typo cannot dump a whole cluster or capture unrelated workloads.
+PHASE0_NAMESPACE ?=
+PHASE0_OUTPUT ?=
+
+.PHONY: phase0-inventory
+phase0-inventory: ## Read-only ownership/replica inventory (PHASE0_NAMESPACE required).
+	@test -n "$(PHASE0_NAMESPACE)" || { echo "PHASE0_NAMESPACE is required, e.g. make phase0-inventory PHASE0_NAMESPACE=kafka"; exit 2; }
+	./hack/phase0/inventory.sh -n "$(PHASE0_NAMESPACE)" -o "$(or $(PHASE0_OUTPUT),phase0-inventory/$(PHASE0_NAMESPACE))"
+
+.PHONY: phase0-baseline
+phase0-baseline: ## Read-only rendered-spec baseline (PHASE0_NAMESPACE required).
+	@test -n "$(PHASE0_NAMESPACE)" || { echo "PHASE0_NAMESPACE is required, e.g. make phase0-baseline PHASE0_NAMESPACE=kafka"; exit 2; }
+	./hack/phase0/capture-baseline.sh -n "$(PHASE0_NAMESPACE)" -o "$(or $(PHASE0_OUTPUT),phase0-baseline/$(PHASE0_NAMESPACE))"
+
 ##@ Build
 
 .PHONY: build
