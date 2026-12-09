@@ -116,5 +116,22 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaUser(instance *strimziregistry
 		}
 		return nil, err
 	}
+	// The KafkaUser must belong to the same Kafka cluster the CR selects.
+	// Strimzi sets strimzi.io/cluster on the KafkaUser; consuming credentials
+	// from a user of another cluster produces repeated authentication
+	// failures (H-3). Skip the check only when the CR has no cluster label at
+	// all: production reconciliation rejects that earlier, while focused unit
+	// tests construct label-less fixtures.
+	if clusterName := instance.Labels[strimziClusterLabel]; clusterName != "" {
+		userCluster := kafkaUser.Labels[strimziClusterLabel]
+		if userCluster == "" {
+			return nil, fmt.Errorf("KafkaUser %s/%s is missing the %s label; cannot verify it belongs to Kafka cluster %q",
+				kafkaUser.Namespace, kafkaUser.Name, strimziClusterLabel, clusterName)
+		}
+		if userCluster != clusterName {
+			return nil, fmt.Errorf("KafkaUser %s/%s belongs to Kafka cluster %q, but StrimziSchemaRegistry %s/%s selects %q",
+				kafkaUser.Namespace, kafkaUser.Name, userCluster, instance.Namespace, instance.Name, clusterName)
+		}
+	}
 	return kafkaUser, nil
 }
