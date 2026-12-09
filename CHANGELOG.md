@@ -1,3 +1,20 @@
+## [1.21.1](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.21.0...1.21.1) (2026-12-09)
+
+### 🦊 CI/CD
+
+* **deps:** bump github.com/onsi/ginkgo/v2 from 2.34.0 to 2.35.0 ([#351](https://github.com/Randsw/schema-registry-operator-strimzi/issues/351)) ([5d35fe7](https://github.com/Randsw/schema-registry-operator-strimzi/commit/5d35fe7567f0a5fe4d462cbda107f5bef16def56))
+* **deps:** bump github.com/pavlo-v-chernykh/keystore-go/v4 ([#353](https://github.com/Randsw/schema-registry-operator-strimzi/issues/353)) ([e22e27f](https://github.com/Randsw/schema-registry-operator-strimzi/commit/e22e27fa1fb705db1bad053cbaca301bca7d6264))
+* **deps:** bump k8s.io/apiextensions-apiserver from 0.37.2 to 0.37.3 ([#349](https://github.com/Randsw/schema-registry-operator-strimzi/issues/349)) ([27a17f9](https://github.com/Randsw/schema-registry-operator-strimzi/commit/27a17f98a3443eea06b881c5cd585a36662a1b2f))
+* **deps:** bump software.sslmate.com/src/go-pkcs12 from 0.7.4 to 0.8.0 ([#352](https://github.com/Randsw/schema-registry-operator-strimzi/issues/352)) ([01216bc](https://github.com/Randsw/schema-registry-operator-strimzi/commit/01216bc114e0fc6be3b9c978f9a026896c7ed40b))
+
+### 🛠 Fixes
+
+* **phase-1:** critical correctness and deterministic outages ([#366](https://github.com/Randsw/schema-registry-operator-strimzi/issues/366)) ([f641fe0](https://github.com/Randsw/schema-registry-operator-strimzi/commit/f641fe0c4f7f1d38befb34ed83654197e7f8e783))
+
+### Other
+
+* **phase-0:** change control and safety preparation ([#365](https://github.com/Randsw/schema-registry-operator-strimzi/issues/365)) ([4be6ea6](https://github.com/Randsw/schema-registry-operator-strimzi/commit/4be6ea6c71bfd3e04b28f88ef69afbf27f67419f))
+
 ## [1.21.0](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.20.3...1.21.0) (2026-11-26)
 
 ### ⚠ BREAKING CHANGES
