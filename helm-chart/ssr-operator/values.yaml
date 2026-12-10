@@ -194,6 +194,7 @@ cluster_roles:
         resources:
         - kafkausers
         - kafkas
+        - kafkatopics
         verbs:
         - get
         - list

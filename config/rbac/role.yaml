@@ -39,6 +39,7 @@ rules:
   - kafka.strimzi.io
   resources:
   - kafkas
+  - kafkatopics
   - kafkausers
   verbs:
   - get
