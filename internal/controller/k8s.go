@@ -21,6 +21,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -300,6 +301,45 @@ func applyContentHashMarkers(dep *apps.Deployment, jksHash, saslUserHash, tlsHas
 	set(tlsContentHashKey, tlsHash)
 }
 
+// applySecurePodDefaults fills the hardened pod/container security defaults
+// that are safe for the supported Schema Registry images. User-provided values
+// win: the helper only fills unset fields. Seccomp RuntimeDefault, non-root and
+// no privilege escalation match the PSS restricted profile without taking away
+// writable paths the Schema Registry needs (M-7).
+func applySecurePodDefaults(pod *v1.PodTemplateSpec) {
+	if pod.Spec.SecurityContext == nil {
+		pod.Spec.SecurityContext = &v1.PodSecurityContext{}
+	}
+	if pod.Spec.SecurityContext.RunAsNonRoot == nil {
+		pod.Spec.SecurityContext.RunAsNonRoot = ptr.To(true)
+	}
+	if pod.Spec.SecurityContext.SeccompProfile == nil {
+		pod.Spec.SecurityContext.SeccompProfile = &v1.SeccompProfile{Type: v1.SeccompProfileTypeRuntimeDefault}
+	}
+	if pod.Spec.SecurityContext.FSGroup == nil {
+		// The supported Schema Registry images run as UID/GID 1000. The group
+		// makes 0440 Secret volumes readable without world access.
+		pod.Spec.SecurityContext.FSGroup = ptr.To(int64(1000))
+	}
+	for i := range pod.Spec.Containers {
+		container := &pod.Spec.Containers[i]
+		if container.SecurityContext == nil {
+			container.SecurityContext = &v1.SecurityContext{}
+		}
+		if container.SecurityContext.AllowPrivilegeEscalation == nil {
+			container.SecurityContext.AllowPrivilegeEscalation = ptr.To(false)
+		}
+		if container.SecurityContext.RunAsNonRoot == nil {
+			container.SecurityContext.RunAsNonRoot = ptr.To(true)
+		}
+		if container.SecurityContext.Capabilities == nil {
+			container.SecurityContext.Capabilities = &v1.Capabilities{
+				Drop: []v1.Capability{"ALL"},
+			}
+		}
+	}
+}
+
 // buildDeploymentSpec builds the Deployment spec from the CR spec and pre-fetched external inputs.
 // It is a pure function that produces the desired deployment — it does NOT create or mutate any
 // Kubernetes resources (no side effects). All secret creation and external reads must happen before
@@ -325,6 +365,7 @@ func (r *StrimziSchemaRegistryReconciler) buildDeploymentSpec(
 	if len(podSpec.Spec.Containers) == 0 {
 		return nil, nil, fmt.Errorf("template must contain at least one container")
 	}
+	applySecurePodDefaults(&podSpec)
 
 	// Build pod environment, volumes, and probes
 	podEnv, configOverridden := buildPodEnv(instance, kafkaBootstrapServer, TLSSecretName, auth)
@@ -772,7 +813,10 @@ func buildPodEnv(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 
 // buildPodVolumes constructs the volumes and volume mounts for the deployment.
 func buildPodVolumes(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry, TLSSecretName string, auth kafkaAuth) ([]v1.Volume, []v1.VolumeMount) {
-	var defaultMode int32 = 420
+	// 0440: the mounted Secret files are readable by the pod's group without
+	// being world-readable. applySecurePodDefaults sets a matching fsGroup when
+	// the user template does not.
+	var defaultMode int32 = 288
 	var containerVolumeMount []v1.VolumeMount
 	var podVolume []v1.Volume
 
@@ -981,6 +1025,11 @@ func validateKafkaListenerDependency(
 			"kafka listener %q on %s/%s uses authentication %q but spec.securityprotocol=PLAINTEXT requires an unauthenticated listener; fix the listener or the CR (dependency mismatch)",
 			listenerName, kafkaCluster.Name, kafkaCluster.Namespace, authType)
 	}
+	if networkPolicyEnabled(instance) && listener.Type != kafka.INTERNAL_KAFKALISTENERTYPE {
+		return fmt.Errorf(
+			"spec.networkpolicy is only supported with internal Kafka listeners; listener %q on %s/%s has type %q. Disable spec.networkpolicy or select an internal listener (M-2)",
+			listenerName, kafkaCluster.Name, kafkaCluster.Namespace, listener.Type)
+	}
 	return nil
 }
 
@@ -1049,6 +1098,59 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaBootstrapServers(instance *str
 	return "", "", fmt.Errorf(
 		"listener %q not found on Kafka cluster %s/%s: available listeners are [%s]; check spec.listener on StrimziSchemaRegistry %s/%s",
 		kafkaListener, kafkaCluster.Name, kafkaCluster.Namespace, strings.Join(available, ", "), instance.Name, instance.Namespace)
+}
+
+// validateManagedStorageTopic validates the Schema Registry storage topic when
+// it is managed by a Strimzi KafkaTopic CR in the same namespace. External
+// topics without a KafkaTopic CR cannot be inspected without a Kafka Admin
+// client; they remain externally managed and are never deleted by the operator
+// (M-1). A topic that exists but is not compacted, has more than one partition,
+// or has an unsafe replication/durability setting is reported before a bad
+// rollout.
+func (r *StrimziSchemaRegistryReconciler) validateManagedStorageTopic(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+) error {
+	topicName := instance.Spec.KafkastoreTopic
+	if topicName == "" {
+		topicName = "registry-schemas"
+	}
+	topic := &kafka.KafkaTopic{}
+	if err := r.Get(ctx, types.NamespacedName{Name: topicName, Namespace: instance.Namespace}, topic); err != nil {
+		if errors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			// No KafkaTopic CR: the topic is externally managed (or the
+			// cluster does not install the KafkaTopic CRD). There is nothing
+			// the operator may validate or delete here.
+			return nil
+		}
+		return fmt.Errorf("failed to get KafkaTopic %s/%s for storage preflight: %w", instance.Namespace, topicName, err)
+	}
+	if topic.Spec == nil {
+		return fmt.Errorf("KafkaTopic %s/%s has no spec yet; waiting for Strimzi to reconcile the storage topic", instance.Namespace, topicName)
+	}
+	if topic.Spec.Partitions != nil && *topic.Spec.Partitions != 1 {
+		return fmt.Errorf("KafkaTopic %s/%s must have exactly one partition for Schema Registry storage, got %d", instance.Namespace, topicName, *topic.Spec.Partitions)
+	}
+	replicas := int32(0)
+	if topic.Spec.Replicas != nil {
+		replicas = *topic.Spec.Replicas
+	}
+	if replicas < 1 {
+		return fmt.Errorf("KafkaTopic %s/%s must have at least one replica", instance.Namespace, topicName)
+	}
+	if instance.Spec.KafkastoreTopicReplicationFactor != nil && replicas < *instance.Spec.KafkastoreTopicReplicationFactor {
+		return fmt.Errorf("KafkaTopic %s/%s has %d replicas, below spec.kafkastoretopicreplicationfactor=%d", instance.Namespace, topicName, replicas, *instance.Spec.KafkastoreTopicReplicationFactor)
+	}
+	if policy, ok := topic.Spec.Config["cleanup.policy"]; !ok || fmt.Sprint(policy) != "compact" {
+		return fmt.Errorf("KafkaTopic %s/%s must set config.cleanup.policy=compact, got %v", instance.Namespace, topicName, topic.Spec.Config["cleanup.policy"])
+	}
+	if raw, ok := topic.Spec.Config["min.insync.replicas"]; ok {
+		minISR, err := strconv.ParseInt(fmt.Sprint(raw), 10, 32)
+		if err != nil || minISR < 1 || int32(minISR) > replicas {
+			return fmt.Errorf("KafkaTopic %s/%s has invalid min.insync.replicas=%v for %d replicas", instance.Namespace, topicName, raw, replicas)
+		}
+	}
+	return nil
 }
 
 // createSecret creates or returns an up-to-date JKS secret for the Schema Registry.
@@ -1763,7 +1865,7 @@ func networkPolicyEnabled(instance *strimziregistryoperatorv1beta1.StrimziSchema
 // egress to the Kafka bootstrap service (identified by the Strimzi cluster label).
 func buildNetworkPolicy(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry, kafkaClusterName, kafkaBootstrapServer string) (*networkingv1.NetworkPolicy, error) {
 	listenerPort, _ := listenerPortAndScheme(instance)
-	kafkaPort, err := portFromBootstrapServer(kafkaBootstrapServer)
+	kafkaPorts, err := portsFromBootstrapServers(kafkaBootstrapServer)
 	if err != nil {
 		return nil, err
 	}
@@ -1776,8 +1878,12 @@ func buildNetworkPolicy(instance *strimziregistryoperatorv1beta1.StrimziSchemaRe
 	tcp := v1.ProtocolTCP
 	udp := v1.ProtocolUDP
 	listenerPortTarget := intstr.IntOrString{Type: intstr.Int, IntVal: listenerPort}
-	kafkaPortTarget := intstr.IntOrString{Type: intstr.Int, IntVal: kafkaPort}
 	dnsPortTarget := intstr.IntOrString{Type: intstr.Int, IntVal: 53}
+	kafkaPortTargets := make([]networkingv1.NetworkPolicyPort, 0, len(kafkaPorts))
+	for _, port := range kafkaPorts {
+		target := intstr.IntOrString{Type: intstr.Int, IntVal: port}
+		kafkaPortTargets = append(kafkaPortTargets, networkingv1.NetworkPolicyPort{Protocol: &tcp, Port: &target})
+	}
 
 	// Ingress sources: by default only pods in the CR's namespace; with
 	// spec.networkpolicy.allowcrossnamespaceingress the empty From list
@@ -1827,9 +1933,7 @@ func buildNetworkPolicy(instance *strimziregistryoperatorv1beta1.StrimziSchemaRe
 							},
 						},
 					},
-					Ports: []networkingv1.NetworkPolicyPort{
-						{Protocol: &tcp, Port: &kafkaPortTarget},
-					},
+					Ports: kafkaPortTargets,
 				},
 				{
 					// DNS resolution: the Schema Registry resolves the Kafka
@@ -1878,6 +1982,35 @@ func buildNetworkPolicy(instance *strimziregistryoperatorv1beta1.StrimziSchemaRe
 			},
 		},
 	}, nil
+}
+
+// portsFromBootstrapServers extracts the unique TCP ports from a
+// comma-separated Kafka bootstrap address list. Strimzi can publish multiple
+// bootstrap endpoints; the NetworkPolicy must allow every port they use
+// (M-2).
+func portsFromBootstrapServers(bootstrap string) ([]int32, error) {
+	parts := strings.Split(bootstrap, ",")
+	seen := make(map[int32]struct{}, len(parts))
+	ports := make([]int32, 0, len(parts))
+	for _, part := range parts {
+		address := strings.TrimSpace(part)
+		if address == "" {
+			continue
+		}
+		port, err := portFromBootstrapServer(address)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := seen[port]; ok {
+			continue
+		}
+		seen[port] = struct{}{}
+		ports = append(ports, port)
+	}
+	if len(ports) == 0 {
+		return nil, fmt.Errorf("kafka bootstrap server list %q contains no usable address", bootstrap)
+	}
+	return ports, nil
 }
 
 // portFromBootstrapServer extracts the TCP port from a Kafka bootstrap server

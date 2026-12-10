@@ -32,7 +32,7 @@ import (
 // the resource is applied. The controller re-checks the same invariants as
 // defense-in-depth (e.g. for CRDs served without these rules).
 // +kubebuilder:validation:XValidation:rule="!has(self.clientauth) || !self.clientauth || self.securehttp",message="spec.clientauth requires spec.securehttp: client authentication (mTLS) is only supported over HTTPS",fieldPath=".clientauth"
-// +kubebuilder:validation:XValidation:rule="!(has(self.replicas) && self.replicas > 1 && self.securehttp) || (has(self.tlssecretname) && size(self.tlssecretname) > 0)",message="spec.replicas > 1 with spec.securehttp requires spec.tlssecretname: inter-instance HTTPS forwarding needs a user-provided TLS secret covering the replica addresses",fieldPath=".replicas"
+// +kubebuilder:validation:XValidation:rule="!(has(self.replicas) && self.replicas > 1 && self.securehttp)",message="spec.replicas > 1 with spec.securehttp is temporarily unsupported: a secure self-contained peer identity and trust model is not implemented yet",fieldPath=".replicas"
 type StrimziSchemaRegistrySpec struct {
 	// Listener name for Kafka cluster (defaults to "tls")
 	// +kubebuilder:default="tls"
