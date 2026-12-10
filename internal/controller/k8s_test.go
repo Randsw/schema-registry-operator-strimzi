@@ -68,10 +68,9 @@ func newTestKafkaCR(name, namespace string) *kafka.Kafka {
 }
 
 // TestHTTPSMultiReplicaValidationError is a table-driven test for the
-// unsupported-combination guard: multiple replicas combined with securehttp
-// and no user-provided TLS secret must be rejected (the operator-generated
-// certificate covers DNS names only, so inter-instance HTTPS forwarding
-// fails TLS verification), while every other combination stays valid.
+// unsupported-combination guard: multi-replica HTTPS is rejected until a
+// secure per-pod identity/trust model exists (H-4), while single-replica
+// HTTPS and multi-replica plaintext stay valid.
 func TestHTTPSMultiReplicaValidationError(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -84,7 +83,7 @@ func TestHTTPSMultiReplicaValidationError(t *testing.T) {
 		{name: "replicas=3 securehttp no user tls secret is rejected", replicas: ptr.To(int32(3)), secure: true, wantErr: true},
 		{name: "replicas=1 securehttp is valid", replicas: ptr.To(int32(1)), secure: true},
 		{name: "unset replicas (default 1) securehttp is valid", secure: true},
-		{name: "replicas=2 with user tls secret is valid", replicas: ptr.To(int32(2)), secure: true, tlsName: "user-tls"},
+		{name: "replicas=2 securehttp with a user tls secret is rejected too", replicas: ptr.To(int32(2)), secure: true, tlsName: "user-tls", wantErr: true},
 		{name: "replicas=2 plain http is valid", replicas: ptr.To(int32(2))},
 	}
 
