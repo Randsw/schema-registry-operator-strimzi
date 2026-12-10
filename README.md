@@ -290,10 +290,9 @@ spec:
   REST API. Must be in the same namespace as the `StrimziSchemaRegistry` CR.
   If this field is omitted or an empty string, the SSR operator automatically creates a TLS certificate and private key pair in JKS format, signs them with the Strimzi Kafka cluster CA(stored in the `<kafka-clustername>-cluster-ca` and `<kafka-clustername>-cluster-ca-cert` secrets)
   and mounts the secret to the Schema Registry pod.
-  The cluster CA key must be **RSA**: the operator signs the generated certificate with the CA private key and
-  parses only RSA keys (PKCS#1 `RSA PRIVATE KEY` or PKCS#8 containing an RSA key). Strimzi's own cluster CA is
-  RSA, so the default setup is unaffected; a user-replaced cluster CA with an EC (or other non-RSA) key fails
-  certificate generation with a key-parse error.
+  The operator supports the cluster CA key algorithms it can parse: RSA (PKCS#1 or PKCS#8) and
+  ECDSA (SEC1 or PKCS#8). Ed25519 is rejected consistently at validation and conversion time. Strimzi's
+  default RSA cluster CA works unchanged; a user-replaced RSA or ECDSA CA is supported.
   Operator-generated certificates are valid for one year and are renewed automatically when fewer than 30 days remain
   before expiry: the secret is updated in place, a `TLSCertificateRenewed` event is emitted and the Schema Registry
   pods are rolled so the new keystore is loaded. Certificates you provide yourself via `tlssecretName` are never
@@ -597,7 +596,8 @@ spec:
 - Every replica runs the same configuration rendered from the CR. Changing
   `spec.replicas` changes the Deployment spec hash, so the Deployment is
   updated (scaled) on the next reconcile.
-- **master.eligibility** (`spec.mastereligibility`, default `true`) keeps its
+- **leader.eligibility** (`spec.mastereligibility`, default `true`; rendered as
+  `SCHEMA_REGISTRY_LEADER_ELIGIBILITY`) keeps its
   per-CR semantics: it applies to every replica of the CR, and Schema Registry
   itself performs master election among the eligible instances. Set it to
   `false` only if you want this CR's replicas to never become master.
@@ -621,6 +621,17 @@ InvalidSpec`, plus a Warning event): no Deployment is created. Set
 `replicas` to 1 or `securehttp` to `false` until a later release reintroduces
 HTTPS HA with forced-follower and failover coverage. The previous manual
 truststore/endpoint-identification workaround is no longer accepted.
+
+### Multiple CRs sharing one Kafka cluster
+
+Default values (`kafkastoretopic: registry-schemas` and
+`schemaregistrygroupid: schema-registry`) make otherwise-default CRs on the same
+Kafka cluster part of **one logical Schema Registry cluster**, not isolated
+registries: they share schemas, master election and the storage topic. This is
+valid when intentional. For isolated registries set a distinct
+`spec.kafkastoretopic` and `spec.schemaregistrygroupid` on each CR (plus
+distinct KafkaUser names/topics as needed); the operator deliberately does not
+rewrite shared values or create separate topics.
 
 ### Arbitrary Schema Registry configuration
 
@@ -668,7 +679,7 @@ reconciles do not repeat the events; reconciliation still succeeds.
 | `host.name`                                | Pod IP                                                      |
 | `kafkastore.topic`                         | `spec.kafkastoretopic`                                      |
 | `schema.registry.group.id`                 | `spec.schemaregistrygroupid`                                |
-| `master.eligibility`                       | `spec.mastereligibility`                                    |
+| `leader.eligibility`                       | `spec.mastereligibility` (legacy `master.eligibility` is reserved) |
 | `schema.compatibility.level`               | `spec.compatibilitylevel`                                   |
 | `heap.opts`                                | `spec.heapopts`                                             |
 | `inter.instance.protocol`                  | Derived from `spec.securehttp` (`https` when enabled)       |
