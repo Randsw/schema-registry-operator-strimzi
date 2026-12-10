@@ -3,82 +3,44 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
-	"net/http"
+	"fmt"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	. "github.com/onsi/gomega"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/remotecommand"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const kcatImage = "edenhill/kcat:1.7.1"
 
-// kcatPod is a long-lived pod used to verify real Kafka SCRAM credentials.
+// kcatPod runs short-lived kcat pods that verify real Kafka SCRAM
+// credentials. A one-shot pod avoids depending on a shell/sleep binary or a
+// long-lived exec container inside the image.
 type kcatPod struct {
 	namespace string
 	name      string
+	counter   int32
 }
 
 func newKcatPod(namespace, name string) *kcatPod {
 	return &kcatPod{namespace: namespace, name: name}
 }
 
-func (p *kcatPod) start(ctx context.Context) {
-	Eventually(func(g Gomega) {
-		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: p.name, Namespace: p.namespace},
-			Spec: corev1.PodSpec{
-				RestartPolicy: corev1.RestartPolicyAlways,
-				Containers: []corev1.Container{{
-					Name:            "kcat",
-					Image:           kcatImage,
-					ImagePullPolicy: corev1.PullIfNotPresent,
-					Command:         []string{"sh", "-c", "sleep infinity"},
-					VolumeMounts: []corev1.VolumeMount{{
-						Name:      "ca",
-						MountPath: "/certs",
-						ReadOnly:  true,
-					}},
-				}},
-				Volumes: []corev1.Volume{{
-					Name: "ca",
-					VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-						SecretName: scenario.ClusterName + "-cluster-ca-cert",
-					}},
-				}},
-			},
-		}
-		err := k8sClient.Create(ctx, pod)
-		if err != nil && !apierrors.IsAlreadyExists(err) {
-			g.Expect(err).NotTo(HaveOccurred())
-		}
-		current := &corev1.Pod{}
-		g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: p.name, Namespace: p.namespace}, current)).To(Succeed())
-		g.Expect(podReady(current)).To(BeTrue(), "the kcat pod is not ready yet")
-	}, readyTimeout, 2*time.Second).Should(Succeed())
-}
-
-func (p *kcatPod) stop(ctx context.Context) {
-	Expect(clientIgnoreNotFoundDelete(ctx, p.name, p.namespace)).To(Succeed())
-}
-
+// verifySCRAM returns nil when kcat can list metadata with the credentials.
 func (p *kcatPod) verifySCRAM(ctx context.Context, bootstrap, username, password string, tlsTransport bool) (string, error) {
-	p.start(ctx)
 	protocol := "SASL_PLAINTEXT"
 	if tlsTransport {
 		protocol = "SASL_SSL"
 	}
 	args := []string{
-		"kcat",
 		"-b", firstBootstrapAddress(bootstrap),
 		"-L",
 		"-X", "security.protocol=" + protocol,
@@ -89,30 +51,64 @@ func (p *kcatPod) verifySCRAM(ctx context.Context, bootstrap, username, password
 	if tlsTransport {
 		args = append(args, "-X", "ssl.ca.location=/certs/ca.crt")
 	}
-	return p.exec(ctx, args)
+
+	name := p.name + "-" + strconv.Itoa(int(atomic.AddInt32(&p.counter, 1)))
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: p.namespace},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever,
+			Containers: []corev1.Container{{
+				Name:            "kcat",
+				Image:           kcatImage,
+				ImagePullPolicy: corev1.PullIfNotPresent,
+				Command:         []string{"kcat"},
+				Args:            args,
+				VolumeMounts: []corev1.VolumeMount{{
+					Name:      "ca",
+					MountPath: "/certs",
+					ReadOnly:  true,
+				}},
+			}},
+			Volumes: []corev1.Volume{{
+				Name: "ca",
+				VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+					SecretName: scenario.ClusterName + "-cluster-ca-cert",
+				}},
+			}},
+		},
+	}
+	if err := k8sClient.Create(ctx, pod); err != nil {
+		return "", fmt.Errorf("failed to create kcat pod: %w", err)
+	}
+	defer func() {
+		_ = k8sClient.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: p.namespace}}, clientGraceZero())
+	}()
+
+	var logs string
+	var runErr error
+	Eventually(func(g Gomega) {
+		current := &corev1.Pod{}
+		g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: p.namespace}, current)).To(Succeed())
+		switch current.Status.Phase {
+		case corev1.PodSucceeded:
+			logs = p.logs(ctx, name)
+			runErr = nil
+		case corev1.PodFailed:
+			logs = p.logs(ctx, name)
+			runErr = fmt.Errorf("kcat authentication failed: %s", strings.TrimSpace(logs))
+		default:
+			g.Expect(false).To(BeTrue(), "kcat pod is still %s", current.Status.Phase)
+		}
+	}, statusTimeout, time.Second).Should(Succeed())
+	return logs, runErr
 }
 
-func (p *kcatPod) exec(ctx context.Context, command []string) (string, error) {
-	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-	req := kubeClient.CoreV1().RESTClient().Post().
-		Resource("pods").
-		Namespace(p.namespace).
-		Name(p.name).
-		SubResource("exec").
-		VersionedParams(&corev1.PodExecOptions{
-			Container: "kcat",
-			Command:   command,
-			Stdout:    true,
-			Stderr:    true,
-		}, scheme.ParameterCodec)
-	executor, err := remotecommand.NewSPDYExecutor(restConfig, http.MethodPost, req.URL())
+func (p *kcatPod) logs(ctx context.Context, name string) string {
+	data, err := kubeClient.CoreV1().Pods(p.namespace).GetLogs(name, &corev1.PodLogOptions{}).DoRaw(ctx)
 	if err != nil {
-		return "", err
+		return ""
 	}
-	var stdout, stderr bytes.Buffer
-	err = executor.StreamWithContext(probeCtx, remotecommand.StreamOptions{Stdout: &stdout, Stderr: &stderr})
-	return stdout.String() + stderr.String(), err
+	return string(data)
 }
 
 func firstBootstrapAddress(bootstrap string) string {
@@ -120,16 +116,6 @@ func firstBootstrapAddress(bootstrap string) string {
 	return strings.TrimSpace(parts[0])
 }
 
-func clientIgnoreNotFoundDelete(ctx context.Context, name, namespace string) error {
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
-	err := k8sClient.Delete(ctx, pod)
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	return err
-}
-
-// kafkaBootstrapFor returns the bootstrap address of the named Kafka listener.
 func kafkaBootstrapFor(ctx context.Context, listenerName string) string {
 	var bootstrap string
 	Eventually(func(g Gomega) {
@@ -154,4 +140,8 @@ func kafkaBootstrapFor(ctx context.Context, listenerName string) string {
 		g.Expect(bootstrap).NotTo(BeEmpty(), "listener %q has no bootstrap address", listenerName)
 	}, readyTimeout, 2*time.Second).Should(Succeed())
 	return bootstrap
+}
+
+func clientGraceZero() client.DeleteOption {
+	return client.GracePeriodSeconds(0)
 }

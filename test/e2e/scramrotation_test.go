@@ -33,8 +33,6 @@ var _ = Describe("StrimziSchemaRegistry e2e genuine SCRAM credential rotation sc
 
 	AfterAll(func() {
 		ctx := context.Background()
-		By("deleting the SCRAM probe pod")
-		probe.stop(ctx)
 		By("deleting the isolated StrimziSchemaRegistry CR")
 		fixture.delete(ctx)
 		By("deleting the isolated KafkaUser")
@@ -47,7 +45,6 @@ var _ = Describe("StrimziSchemaRegistry e2e genuine SCRAM credential rotation sc
 		}
 		ctx := context.Background()
 		fixture.ensureKafkaUser(ctx)
-		probe.start(ctx)
 
 		By("applying the CR and passing the initial REST round-trip")
 		Expect(fixture.apply(ctx, false, true, nil)).To(Succeed())
