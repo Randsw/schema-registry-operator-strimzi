@@ -40,6 +40,11 @@ const (
 	clusterCAKeySuffix  = "-cluster-ca"
 	networkPolicySuffix = "-network-policy"
 
+	// managedServiceAnnotationsKey records the Service annotation keys the
+	// operator currently manages, so a key removed from the CR can be removed
+	// from the Service without deleting foreign annotations (L-1).
+	managedServiceAnnotationsKey = keyPrefix + "/managedServiceAnnotations"
+
 	// operatorAppLabelKey/operatorAppLabelValue label every secret the
 	// operator creates. The orphaned-secret GC selects on this label so it
 	// never lists (and never has to reason about) the far larger set of
@@ -566,6 +571,7 @@ var reservedConfigurationKeys = map[string]struct{}{
 	"kafkastore.topic.replication.factor":     {},
 	"schema.registry.group.id":                {},
 	"master.eligibility":                      {},
+	"leader.eligibility":                      {},
 	"schema.compatibility.level":              {},
 	"heap.opts":                               {},
 	"schema.registry.inter.instance.protocol": {},
@@ -693,7 +699,7 @@ func buildPodEnv(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	}
 
 	podEnv = append(podEnv,
-		v1.EnvVar{Name: "SCHEMA_REGISTRY_MASTER_ELIGIBILITY", Value: strconv.FormatBool(masterEligibility)},
+		v1.EnvVar{Name: "SCHEMA_REGISTRY_LEADER_ELIGIBILITY", Value: strconv.FormatBool(masterEligibility)},
 		v1.EnvVar{Name: "SCHEMA_REGISTRY_HEAP_OPTS", Value: heapOpts},
 		v1.EnvVar{Name: "SCHEMA_REGISTRY_KAFKASTORE_TOPIC", Value: kafkastoreTopic},
 		v1.EnvVar{Name: "SCHEMA_REGISTRY_SCHEMA_REGISTRY_GROUP_ID", Value: schemaRegistryGroupID},
@@ -1629,6 +1635,7 @@ func (r *StrimziSchemaRegistryReconciler) createService(instance *strimziregistr
 		labels = mergeStringMaps(labels, instance.Spec.Service.Labels)
 		annotations = mergeStringMaps(annotations, instance.Spec.Service.Annotations)
 	}
+	annotations[managedServiceAnnotationsKey] = managedServiceAnnotationKeys(annotations)
 
 	svc := &v1.Service{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1665,7 +1672,35 @@ func (r *StrimziSchemaRegistryReconciler) createService(instance *strimziregistr
 // the operator cannot distinguish it from a foreign key, and it must never
 // delete keys it does not currently manage.
 func mergeServiceAnnotations(existing, desired map[string]string) map[string]string {
-	return mergeStringMaps(existing, desired)
+	if existing == nil {
+		existing = map[string]string{}
+	}
+	for _, key := range strings.Split(existing[managedServiceAnnotationsKey], ",") {
+		key = strings.TrimSpace(key)
+		if key == "" || key == managedServiceAnnotationsKey {
+			continue
+		}
+		if _, keep := desired[key]; !keep {
+			delete(existing, key)
+		}
+	}
+	merged := mergeStringMaps(existing, desired)
+	merged[managedServiceAnnotationsKey] = managedServiceAnnotationKeys(desired)
+	return merged
+}
+
+// managedServiceAnnotationKeys returns the sorted operator-managed
+// annotation keys, excluding the tracking annotation itself.
+func managedServiceAnnotationKeys(annotations map[string]string) string {
+	keys := make([]string, 0, len(annotations))
+	for key := range annotations {
+		if key == managedServiceAnnotationsKey {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, ",")
 }
 
 // serviceAnnotationsDrifted reports whether any operator-managed annotation —

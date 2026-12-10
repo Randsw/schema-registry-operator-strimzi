@@ -1746,7 +1746,7 @@ func TestBuildPodEnvStorageIdentity(t *testing.T) {
 
 		requireEnvValue(t, env, "SCHEMA_REGISTRY_KAFKASTORE_TOPIC", "registry-schemas")
 		requireEnvValue(t, env, "SCHEMA_REGISTRY_SCHEMA_REGISTRY_GROUP_ID", "schema-registry")
-		requireEnvValue(t, env, "SCHEMA_REGISTRY_MASTER_ELIGIBILITY", "true")
+		requireEnvValue(t, env, "SCHEMA_REGISTRY_LEADER_ELIGIBILITY", "true")
 		requireEnvAbsent(t, env, "SCHEMA_REGISTRY_KAFKASTORE_TOPIC_REPLICATION_FACTOR")
 	})
 
@@ -1764,7 +1764,7 @@ func TestBuildPodEnvStorageIdentity(t *testing.T) {
 		requireEnvValue(t, env, "SCHEMA_REGISTRY_KAFKASTORE_TOPIC", "custom-schemas")
 		requireEnvValue(t, env, "SCHEMA_REGISTRY_KAFKASTORE_TOPIC_REPLICATION_FACTOR", "1")
 		requireEnvValue(t, env, "SCHEMA_REGISTRY_SCHEMA_REGISTRY_GROUP_ID", "custom-group")
-		requireEnvValue(t, env, "SCHEMA_REGISTRY_MASTER_ELIGIBILITY", "false")
+		requireEnvValue(t, env, "SCHEMA_REGISTRY_LEADER_ELIGIBILITY", "false")
 	})
 }
 
@@ -2824,8 +2824,11 @@ func TestMergeServiceAnnotations(t *testing.T) {
 
 	t.Run("nil existing annotations are handled", func(t *testing.T) {
 		merged := mergeServiceAnnotations(nil, map[string]string{"type": "http"})
-		if len(merged) != 1 || merged["type"] != "http" {
-			t.Errorf("expected only the operator annotation, got %v", merged)
+		if merged["type"] != "http" {
+			t.Errorf("expected the operator annotation, got %v", merged)
+		}
+		if merged[managedServiceAnnotationsKey] != "type" {
+			t.Errorf("expected the managed-annotation tracker to list type, got %v", merged)
 		}
 	})
 }

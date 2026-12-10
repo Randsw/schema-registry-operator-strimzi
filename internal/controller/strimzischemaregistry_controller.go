@@ -21,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"regexp"
 	"strings"
 	"time"
 
@@ -41,6 +42,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -148,6 +150,44 @@ func getStrimziClusterName(instance *strimziregistryoperatorv1beta1.StrimziSchem
 			instance.Namespace, instance.Name, strimziClusterLabel)
 	}
 	return clusterName, nil
+}
+
+// managedConfigKeyPattern is the character set Confluent property keys and
+// their SCHEMA_REGISTRY_* env names can safely contain. Characters outside it
+// produce invalid environment variable names (M-3).
+var managedConfigKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// configurationValidationError validates spec.configuration keys before they
+// are rendered: empty/invalid keys and keys that normalize to the same
+// environment variable (for example foo.bar and foo-bar) are rejected instead
+// of silently overwriting each other (M-3).
+func configurationValidationError(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
+	seen := make(map[string]string, len(instance.Spec.Configuration))
+	for _, key := range sortedConfigurationKeys(instance.Spec.Configuration) {
+		if strings.TrimSpace(key) == "" {
+			return "spec.configuration contains an empty key"
+		}
+		if !managedConfigKeyPattern.MatchString(key) {
+			return fmt.Sprintf("spec.configuration key %q contains characters outside [A-Za-z0-9._-]; it would produce an invalid environment variable name", key)
+		}
+		envName := confluentPropertyToEnvName(key)
+		if previous, ok := seen[envName]; ok {
+			return fmt.Sprintf("spec.configuration keys %q and %q both normalize to environment variable %s; remove one of them", previous, key, envName)
+		}
+		seen[envName] = key
+	}
+	return ""
+}
+
+// nameValidationError enforces the resource-name contract: the CR name is used
+// as the Service name, label value and resource prefix, so it must be a DNS
+// label of at most 63 characters. Dotted or longer names cannot produce valid
+// Services/labels (M-8).
+func nameValidationError(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
+	if errs := validation.IsDNS1123Label(instance.Name); len(errs) > 0 {
+		return fmt.Sprintf("metadata.name %q is not a valid DNS label: %s; use a lowercase RFC 1123 label of at most 63 characters", instance.Name, strings.Join(errs, "; "))
+	}
+	return ""
 }
 
 // clientAuthValidationError returns a non-empty message describing why the
@@ -342,6 +382,40 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	// never fail reconciliation, so it runs before the validation early
 	// returns too.
 	r.gcOrphanedSecrets(ctx, instance, logger)
+
+	// Validate the CR name and arbitrary configuration before any resource is
+	// rendered (M-3/M-8).
+	for _, validation := range []struct {
+		reason  string
+		message string
+	}{
+		{reason: "InvalidName", message: nameValidationError(instance)},
+		{reason: "InvalidConfiguration", message: configurationValidationError(instance)},
+	} {
+		if validation.message == "" {
+			continue
+		}
+		logger.Info("Invalid StrimziSchemaRegistry spec; skipping reconciliation", "Reason", validation.reason)
+		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+			Type:               "Ready",
+			Status:             metav1.ConditionFalse,
+			Reason:             validation.reason,
+			Message:            validation.message,
+			ObservedGeneration: instance.Generation,
+		})
+		instance.Status.Status = "InvalidSpec"
+		if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
+			if err := r.Status().Update(ctx, instance); err != nil {
+				logger.Error(err, "Failed to update CR status")
+				monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+				return ctrl.Result{}, err
+			}
+		}
+		if r.Recorder != nil {
+			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, validation.reason, "Validate", "%s", validation.message)
+		}
+		return ctrl.Result{}, nil
+	}
 
 	// Validate that ClientAuth is only enabled when SecureHTTP is enabled.
 	if msg := clientAuthValidationError(instance); msg != "" {
@@ -686,11 +760,6 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		r.setReconcileErrorStatus(ctx, instance, origStatus, logger, err)
 		return ctrl.Result{}, err
 	}
-	if serviceAdopted && r.Recorder != nil {
-		r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ServiceAdopted", "Adopt",
-			"Service %s/%s already existed without a controller owner; the operator adopted it and set its controller reference",
-			instance.Namespace, instance.Name)
-	}
 
 	// Service exists — reconcile spec changes (e.g., SecureHTTP changed)
 	desiredSvc, err := r.createService(instance, logger)
@@ -728,6 +797,11 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		}
 		if serviceAdopted {
 			logger.Info("Service adopted and updated", "Service.Name", instance.Name, "Service.Namespace", instance.Namespace)
+			if r.Recorder != nil {
+				r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ServiceAdopted", "Adopt",
+					"Service %s/%s already existed without a controller owner; the operator adopted it and set its controller reference",
+					instance.Namespace, instance.Name)
+			}
 		} else {
 			logger.Info("Service updated after spec change", "Service.Name", instance.Name, "Service.Namespace", instance.Namespace)
 		}
@@ -783,8 +857,23 @@ func (r *StrimziSchemaRegistryReconciler) setReconcileErrorStatus(
 	if equality.Semantic.DeepEqual(origStatus, &instance.Status) {
 		return
 	}
-	if err := r.Status().Update(ctx, instance); err != nil {
-		logger.Error(err, "Failed to update CR status with the reconcile error")
+	if r.Recorder != nil {
+		// One event per distinct error state: the status equality check above
+		// suppresses repeated backoff retries with the same message (M-4).
+		r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ReconcileError", "Reconcile", "%s", reconcileErr.Error())
+	}
+	updateErr := r.Status().Update(ctx, instance)
+	if errors.IsConflict(updateErr) {
+		// Do not retry the same stale object: refetch it once and apply the
+		// already-computed status on the fresh resourceVersion (L-4).
+		fresh := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
+		if err := r.Get(ctx, types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}, fresh); err == nil {
+			fresh.Status = instance.Status
+			updateErr = r.Status().Update(ctx, fresh)
+		}
+	}
+	if updateErr != nil {
+		logger.Error(updateErr, "Failed to update CR status with the reconcile error")
 	}
 }
 
@@ -1392,6 +1481,7 @@ func (r *StrimziSchemaRegistryReconciler) mapKafkaToRequests(ctx context.Context
 		client.InNamespace(obj.GetNamespace()),
 		client.MatchingLabels{strimziClusterLabel: obj.GetName()},
 	); err != nil {
+		log.FromContext(ctx).Error(err, "Failed to list StrimziSchemaRegistry CRs for the Kafka watch mapper")
 		return nil
 	}
 	requests := make([]reconcile.Request, 0, len(list.Items))
@@ -1422,6 +1512,7 @@ func (r *StrimziSchemaRegistryReconciler) mapStrimziResourceToRequests(ctx conte
 		client.InNamespace(obj.GetNamespace()),
 		client.MatchingLabels{strimziClusterLabel: clusterName},
 	); err != nil {
+		log.FromContext(ctx).Error(err, "Failed to list StrimziSchemaRegistry CRs for the Strimzi resource watch mapper")
 		return nil
 	}
 	requests := make([]reconcile.Request, 0, len(list.Items))
@@ -1505,7 +1596,9 @@ func (r *StrimziSchemaRegistryReconciler) mapSecretToRequests(ctx context.Contex
 		if err := r.List(ctx, attachedStrimziRegistryOperators,
 			client.InNamespace(obj.GetNamespace()),
 			client.MatchingLabels{strimziClusterLabel: secretClusterName},
-		); err == nil {
+		); err != nil {
+			log.FromContext(ctx).Error(err, "Failed to list StrimziSchemaRegistry CRs for the Secret label watch path")
+		} else {
 			for i := range attachedStrimziRegistryOperators.Items {
 				item := &attachedStrimziRegistryOperators.Items[i]
 				// User secret: the secret name matches the CR name (both are the
@@ -1538,7 +1631,9 @@ func (r *StrimziSchemaRegistryReconciler) mapSecretToRequests(ctx context.Contex
 	// label path (B11).
 	if !isClusterCA {
 		tlsReferencing := &strimziregistryoperatorv1beta1.StrimziSchemaRegistryList{}
-		if err := r.List(ctx, tlsReferencing, client.InNamespace(obj.GetNamespace())); err == nil {
+		if err := r.List(ctx, tlsReferencing, client.InNamespace(obj.GetNamespace())); err != nil {
+			log.FromContext(ctx).Error(err, "Failed to list StrimziSchemaRegistry CRs for the Secret name watch path")
+		} else {
 			for i := range tlsReferencing.Items {
 				item := &tlsReferencing.Items[i]
 				if item.Spec.TLSSecretName != "" && item.Spec.TLSSecretName == obj.GetName() {
