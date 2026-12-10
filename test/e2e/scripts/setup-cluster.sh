@@ -32,6 +32,7 @@ echo ">>> Installing Strimzi operator"
 helm upgrade --install --wait --timeout 15m --atomic \
   --namespace "$NAMESPACE" \
   strimzi-operator oci://quay.io/strimzi-helm/strimzi-kafka-operator \
+  --version 1.3.1 \
   --set replicas=1
 
 echo ">>> Deploying Kafka cluster for scenario '$SCENARIO'"

@@ -75,6 +75,12 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
+      - name: Set up Helm
+        uses: azure/setup-helm@v5
+      - name: Verify Helm is available
+        run: helm version --short
+      - name: Verify generated files are up to date
+        run: make verify-generated
       - name: Run build
         run: make build
       - name: Test (filtered coverage gate)
@@ -84,6 +90,21 @@ jobs:
         # defined in the Makefile). This makes the coverage gate run on every
         # pull request and push to main.
         run: make test
+    Race:
+      # The envtest/unit suite with the race detector is a permanent gate.
+      needs: Lint
+      runs-on: ubuntu-latest
+      steps:
+      - name: set up go ${{env.GO_VERSION}}
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{env.GO_VERSION}}
+      - name: Check out code into the Go module directory
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - name: Run race tests
+        run: make test-race
     Lint:
       # A semantic-release commit ("chore(release): x.y.z") pushed to main or
       # develop must not re-run this workflow: the tag it creates triggers the

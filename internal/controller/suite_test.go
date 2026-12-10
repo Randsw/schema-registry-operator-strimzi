@@ -53,8 +53,8 @@ var testEnv *envtest.Environment
 var ctx context.Context
 var cancel context.CancelFunc
 
-const kafkaCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/refs/heads/main/install/cluster-operator/040-Crd-kafka.yaml"
-const kafkaUserCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/refs/heads/main/install/cluster-operator/044-Crd-kafkauser.yaml"
+const kafkaCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.3.1/install/cluster-operator/040-Crd-kafka.yaml"
+const kafkaUserCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.3.1/install/cluster-operator/044-Crd-kafkauser.yaml"
 
 // DownloadCRD downloads a CRD from a URL and converts it to *apiextensionsv1.CustomResourceDefinition
 func DownloadCRD(ctx context.Context, url string) (*apiextensionsv1.CustomResourceDefinition, error) {

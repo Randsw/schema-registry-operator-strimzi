@@ -149,6 +149,26 @@ test: manifests generate fmt vet envtest ## Run tests and enforce the filtered c
 	./hack/coverage-filter.sh cover.out
 	./hack/coverage-gate.sh cover.out $(COVERAGE_THRESHOLD)
 
+# Fail when generated manifests/code differ from a clean checkout. CI runs
+# this before testing so a stale CRD/deepcopy copy can never pass silently.
+.PHONY: verify-generated
+verify-generated: manifests generate fmt
+	@if ! git diff --exit-code --quiet; then \
+		echo "generated files are stale; run 'make manifests generate fmt' and commit the result"; \
+		git diff --stat; \
+		exit 1; \
+	fi
+
+# Permanent non-e2e race target (the envtest suite is included).
+.PHONY: test-race
+test-race: envtest ## Run the non-e2e suite with the Go race detector.
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test -race $$(go list ./... | grep -v /e2e)
+
+# Ginkgo repeat/stress run for the controller suite.
+.PHONY: test-stress
+test-stress: envtest ## Repeat the controller suite to expose ordering/race bugs.
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./internal/controller/... -ginkgo.repeat=3 -timeout=30m
+
 # Run the envtest controller suite verbosely (the integration tests against
 # a local Kubernetes API server; NOT the kind-cluster e2e tests, which are
 # the `e2e` target below).
@@ -163,7 +183,7 @@ test-integration-verbose: envtest
 # E2E_LISTENER (tls, saslssl, plain, saslplain).
 .PHONY: e2e
 e2e: ## Run end-to-end tests against an existing kind cluster.
-	go test -tags=e2e ./test/e2e/... -v -ginkgo.v
+	go test -tags=e2e ./test/e2e/... -v -ginkgo.v -timeout=30m
 
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
