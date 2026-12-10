@@ -365,7 +365,8 @@ func TestReconcileNetworkPolicyCreateError(t *testing.T) {
 	}
 	assertReconcileErrorStatus(t, c, inst, "injected networkpolicy create failure")
 
-	if events := rec.drain(); len(events) != 0 {
-		t.Errorf("expected no events on the NetworkPolicy create failure path, got %v", events)
+	events := rec.drain()
+	if len(events) != 1 || events[0].reason != "ReconcileError" {
+		t.Errorf("expected one Warning ReconcileError event on the NetworkPolicy create failure path, got %v", events)
 	}
 }
