@@ -338,7 +338,45 @@ func ValidatePEMCertificateChain(certPEM, keyPEM, caPEM string) error {
 	if _, err := orderedPEMChain(leaf, extras, caCerts); err != nil {
 		return fmt.Errorf("invalid tls.crt/ca.crt chain: %w", err)
 	}
+	now := time.Now()
+	if leaf.NotAfter.Before(now) {
+		return fmt.Errorf("tls.crt leaf certificate expired at %s", leaf.NotAfter.Format(time.RFC3339))
+	}
+	if leaf.NotBefore.After(now.Add(5 * time.Minute)) {
+		return fmt.Errorf("tls.crt leaf certificate is not valid until %s", leaf.NotBefore.Format(time.RFC3339))
+	}
 	return nil
+}
+
+// PEMCertificateWarnings reports non-fatal serving-identity problems on a PEM
+// certificate, such as missing DNS SANs for the names clients are expected to
+// use. The caller surfaces these as Warning events without modifying the user
+// Secret (M-6).
+func PEMCertificateWarnings(certPEM string, expectedDNSNames ...string) []string {
+	certs, err := StringToCertificates(certPEM)
+	if err != nil || len(certs) == 0 {
+		return nil
+	}
+	leaf := certs[0]
+	covered := make(map[string]struct{}, len(leaf.DNSNames)+len(leaf.IPAddresses))
+	for _, name := range leaf.DNSNames {
+		covered[name] = struct{}{}
+	}
+	for _, address := range leaf.IPAddresses {
+		covered[address.String()] = struct{}{}
+	}
+	var warnings []string
+	for _, name := range expectedDNSNames {
+		if name == "" {
+			continue
+		}
+		if _, ok := covered[name]; !ok {
+			warnings = append(warnings, fmt.Sprintf(
+				"tls.crt does not contain the serving identity %q in its SANs (DNS names: %v, IPs: %v); clients using that name will fail hostname verification",
+				name, leaf.DNSNames, leaf.IPAddresses))
+		}
+	}
+	return warnings
 }
 
 func selectLeafForKey(certs []*x509.Certificate, key crypto.Signer) (*x509.Certificate, []*x509.Certificate, error) {

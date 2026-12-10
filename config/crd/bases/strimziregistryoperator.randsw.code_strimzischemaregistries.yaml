@@ -4060,11 +4060,10 @@ spec:
                 (mTLS) is only supported over HTTPS'
               rule: '!has(self.clientauth) || !self.clientauth || self.securehttp'
             - fieldPath: .replicas
-              message: 'spec.replicas > 1 with spec.securehttp requires spec.tlssecretname:
-                inter-instance HTTPS forwarding needs a user-provided TLS secret covering
-                the replica addresses'
-              rule: '!(has(self.replicas) && self.replicas > 1 && self.securehttp)
-                || (has(self.tlssecretname) && size(self.tlssecretname) > 0)'
+              message: 'spec.replicas > 1 with spec.securehttp is temporarily unsupported:
+                a secure self-contained peer identity and trust model is not implemented
+                yet'
+              rule: '!(has(self.replicas) && self.replicas > 1 && self.securehttp)'
           status:
             properties:
               conditions:

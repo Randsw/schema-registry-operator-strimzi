@@ -160,17 +160,14 @@ func clientAuthValidationError(instance *strimziregistryoperatorv1beta1.StrimziS
 }
 
 // httpsMultiReplicaValidationError returns a non-empty message describing why
-// the spec combination "multiple replicas + securehttp with an
-// operator-generated REST API TLS certificate" is unsupported, or an empty
-// string when it is valid. The operator-generated certificate carries
-// DNS-name SANs only, while every replica advertises its own pod IP as
-// host.name, so inter-instance HTTPS forwarding between replicas fails TLS
-// verification. A user-provided TLS secret (spec.tlssecretname) may cover
-// the replica addresses and is therefore accepted.
+// multi-replica HTTPS is currently unsupported, or an empty string when it is
+// valid. Legacy multi-replica HTTPS advertised ephemeral pod IPs and relied on
+// manual trust plus commonly disabled endpoint identification; that is not a
+// secure, self-contained HA design (H-4). It stays rejected until stable
+// per-pod identities, certificates and trust are implemented.
 func httpsMultiReplicaValidationError(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
-	if instance.Spec.SecureHTTP && instance.Spec.TLSSecretName == "" &&
-		instance.Spec.Replicas != nil && *instance.Spec.Replicas > 1 {
-		return "spec.replicas > 1 with securehttp and no spec.tlssecretname is unsupported: the operator-generated REST API certificate covers DNS names only, while each replica advertises its pod IP as host.name, so inter-instance HTTPS forwarding fails TLS verification; provide spec.tlssecretname with a certificate covering the replica addresses, or set replicas to 1 or securehttp to false"
+	if instance.Spec.SecureHTTP && instance.Spec.Replicas != nil && *instance.Spec.Replicas > 1 {
+		return "spec.replicas > 1 with spec.securehttp is temporarily unsupported: replicas advertise ephemeral pod IPs while forwarding over HTTPS, so a secure self-contained peer identity/trust model is not implemented yet; set replicas to 1 or securehttp to false until stable per-pod identities are available"
 	}
 	return ""
 }
@@ -481,6 +478,16 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 			// (H-3).
 			return ctrl.Result{}, nil
 		}
+		if isPEMTLSSecret(userTLSSecretObj) && r.Recorder != nil {
+			servingNames := []string{
+				instance.Name,
+				instance.Name + "." + instance.Namespace,
+				instance.Name + "." + instance.Namespace + ".svc",
+			}
+			for _, warning := range certprocessor.PEMCertificateWarnings(string(userTLSSecretObj.Data["tls.crt"]), servingNames...) {
+				r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "TLSSecretWarning", "Validate", "%s", warning)
+			}
+		}
 	}
 
 	// Get the strimzi cluster name from the CR labels
@@ -489,6 +496,18 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		logger.Error(err, "Failed to get strimzi cluster name from labels")
 		monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
 		r.setReconcileErrorStatus(ctx, instance, origStatus, logger, err)
+		return ctrl.Result{}, err
+	}
+
+	// Validate the storage topic when Strimzi manages it through a KafkaTopic
+	// CR, before a wrong topic shape can lose schema history (M-1).
+	if err = r.validateManagedStorageTopic(ctx, instance); err != nil {
+		logger.Error(err, "Storage topic validation failed")
+		monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+		r.setReconcileErrorStatus(ctx, instance, origStatus, logger, err)
+		if r.Recorder != nil {
+			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "StorageTopicInvalid", "Validate", "%s", err.Error())
+		}
 		return ctrl.Result{}, err
 	}
 

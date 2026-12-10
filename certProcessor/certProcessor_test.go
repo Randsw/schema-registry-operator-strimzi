@@ -1936,3 +1936,41 @@ func TestOrderedPEMChainDeduplicatesAndOrders(t *testing.T) {
 		t.Error("expected the root to be last in the ordered chain")
 	}
 }
+
+func TestValidatePEMCertificateValidity(t *testing.T) {
+	ca, err := testutil.GenerateTestCA()
+	if err != nil {
+		t.Fatalf("failed to generate CA: %v", err)
+	}
+	expired, err := testutil.GenerateTestUserCertWithValidity(ca, "password",
+		time.Now().Add(-48*time.Hour), time.Now().Add(-24*time.Hour))
+	if err != nil {
+		t.Fatalf("failed to generate expired certificate: %v", err)
+	}
+	if err := ValidatePEMCertificateChain(expired.UserCertPEM, expired.UserKeyPEM, ca.CACertPEM); err == nil ||
+		!strings.Contains(err.Error(), "expired") {
+		t.Fatalf("expected an expired leaf to fail preflight, got %v", err)
+	}
+
+	future, err := testutil.GenerateTestUserCertWithValidity(ca, "password",
+		time.Now().Add(24*time.Hour), time.Now().Add(48*time.Hour))
+	if err != nil {
+		t.Fatalf("failed to generate future certificate: %v", err)
+	}
+	if err := ValidatePEMCertificateChain(future.UserCertPEM, future.UserKeyPEM, ca.CACertPEM); err == nil ||
+		!strings.Contains(err.Error(), "not valid until") {
+		t.Fatalf("expected a not-yet-valid leaf to fail preflight, got %v", err)
+	}
+
+	valid, err := testutil.GenerateTestUserCert(ca, "password")
+	if err != nil {
+		t.Fatalf("failed to generate valid certificate: %v", err)
+	}
+	warnings := PEMCertificateWarnings(valid.UserCertPEM, "missing.example.com")
+	if len(warnings) == 0 {
+		t.Error("expected a SAN warning for a name not covered by the certificate")
+	}
+	if len(PEMCertificateWarnings(valid.UserCertPEM)) != 0 {
+		t.Error("expected no warnings without expected names")
+	}
+}
