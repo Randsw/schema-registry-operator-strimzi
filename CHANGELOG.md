@@ -1,3 +1,9 @@
+## [1.21.4](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.21.3...1.21.4) (2026-12-10)
+
+### 🛠 Fixes
+
+* **phase-4:** API validation and operational quality ([#369](https://github.com/Randsw/schema-registry-operator-strimzi/issues/369)) ([0b2dd57](https://github.com/Randsw/schema-registry-operator-strimzi/commit/0b2dd57ad6b752086aebab0c9f002af0e6a879dd))
+
 ## [1.21.3](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.21.2...1.21.3) (2026-12-10)
 
 ### 🛠 Fixes
