@@ -58,12 +58,12 @@ var _ = Describe("StrimziSchemaRegistry e2e genuine SCRAM credential rotation sc
 		userSecretName := types.NamespacedName{Name: fixture.Name, Namespace: scenario.Namespace}
 		oldSecret := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, userSecretName, oldSecret)).To(Succeed())
-		oldPassword := string(oldSecret.Data["password"])
+		oldUsername, oldPassword := scramCredentials(oldSecret)
 		Expect(oldPassword).NotTo(BeEmpty(), "the KafkaUser secret must carry a SCRAM password")
 
 		By("verifying the original credentials work")
 		Eventually(func() error {
-			_, err := probe.verifySCRAM(ctx, bootstrap, fixture.Name, oldPassword, tlsTransport)
+			_, err := probe.verifySCRAM(ctx, bootstrap, oldUsername, oldPassword, tlsTransport)
 			return err
 		}, statusTimeout, 2*time.Second).Should(Succeed())
 
@@ -87,14 +87,14 @@ var _ = Describe("StrimziSchemaRegistry e2e genuine SCRAM credential rotation sc
 		fixture.waitRollout(ctx)
 		fixture.waitReady(ctx)
 
-		newPassword := string(newSecret.Data["password"])
+		newUsername, newPassword := scramCredentials(newSecret)
 		By("verifying the old credentials fail and the new credentials succeed")
 		Eventually(func(g Gomega) {
-			out, err := probe.verifySCRAM(ctx, bootstrap, fixture.Name, oldPassword, tlsTransport)
+			out, err := probe.verifySCRAM(ctx, bootstrap, oldUsername, oldPassword, tlsTransport)
 			g.Expect(err).To(HaveOccurred(),
 				"old SCRAM credentials must be rejected after rotation; output: %s", out)
 
-			out, err = probe.verifySCRAM(ctx, bootstrap, fixture.Name, newPassword, tlsTransport)
+			out, err = probe.verifySCRAM(ctx, bootstrap, newUsername, newPassword, tlsTransport)
 			g.Expect(err).NotTo(HaveOccurred(),
 				"new SCRAM credentials must be accepted after rotation; output: %s", out)
 		}, statusTimeout, 2*time.Second).Should(Succeed())

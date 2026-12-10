@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -114,6 +115,18 @@ func (p *kcatPod) logs(ctx context.Context, name string) string {
 func firstBootstrapAddress(bootstrap string) string {
 	parts := strings.Split(bootstrap, ",")
 	return strings.TrimSpace(parts[0])
+}
+
+// scramCredentials extracts the username/password from the KafkaUser secret's
+// JAAS config, which is authoritative for client authentication. The separate
+// password key is used as a fallback.
+func scramCredentials(secret *corev1.Secret) (string, string) {
+	jaas := string(secret.Data["sasl.jaas.config"])
+	pattern := regexp.MustCompile(`username="([^"]*)"\s+password="([^"]*)"`)
+	if match := pattern.FindStringSubmatch(jaas); len(match) == 3 {
+		return match[1], match[2]
+	}
+	return secret.Name, strings.TrimSpace(string(secret.Data["password"]))
 }
 
 func kafkaBootstrapFor(ctx context.Context, listenerName string) string {
