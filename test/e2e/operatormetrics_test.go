@@ -111,12 +111,15 @@ var _ = Describe("StrimziSchemaRegistry e2e operator metrics scenario", Ordered,
 // based, so skipping verification here does not weaken the authn/authz coverage.
 var metricsHTTPClient = &http.Client{ //nolint:gosec // self-signed serving cert; authn is token-based
 	Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+	Timeout:   10 * time.Second,
 }
 
 // scrapeMetrics fetches the secure operator metrics endpoint through the
 // port-forward using the scraper token and returns the Prometheus text body.
 func scrapeMetrics(port int, token string) (string, error) {
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("https://127.0.0.1:%d/metrics", port), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://127.0.0.1:%d/metrics", port), nil)
 	if err != nil {
 		return "", err
 	}
