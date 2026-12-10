@@ -168,3 +168,38 @@ func validateManagedTLSSecret(secret *v1.Secret) error {
 func validateManagedDerivedJKSSecretData(secret *v1.Secret) error {
 	return validateManagedTLSSecretData(secret)
 }
+
+// secretDataHash returns the content digest used by rotation and rollout
+// markers. Metadata-only Secret updates leave it unchanged (M-5).
+func secretDataHash(secret *v1.Secret) string {
+	if secret == nil {
+		return ""
+	}
+	return managedSecretContentDigest(secret)
+}
+
+// caInputDigest hashes the CA inputs that actually affect signed material:
+// the ca.crt bundle and, when provided, the ca.key. Tracking both means a
+// cert-first or key-first Strimzi publication is observed as a change and
+// cannot strand a certificate signed by the retired key (H-7).
+func caInputDigest(certSecret, keySecret *v1.Secret) string {
+	data := map[string][]byte{}
+	if certSecret != nil {
+		data["ca.crt"] = certSecret.Data["ca.crt"]
+	}
+	if keySecret != nil {
+		data["ca.key"] = keySecret.Data["ca.key"]
+	}
+	return managedSecretContentDigest(&v1.Secret{Data: data})
+}
+
+// contentMarkerChanged reports whether a Secret's recorded input changed.
+// A recorded content hash wins over the legacy resourceVersion marker, so
+// metadata-only updates are no-ops after the first hash-stamped write; legacy
+// secrets without the hash fall back to the resourceVersion comparison.
+func contentMarkerChanged(annotations map[string]string, hashKey, legacyVersionKey, currentHash, currentVersion string) bool {
+	if recorded := annotations[hashKey]; recorded != "" {
+		return recorded != currentHash
+	}
+	return annotations[legacyVersionKey] != currentVersion
+}

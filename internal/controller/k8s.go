@@ -162,6 +162,7 @@ func (r *StrimziSchemaRegistryReconciler) createDeployment(instance *strimziregi
 	}
 
 	var jksResourceVersion string
+	var jksContentHash string
 	if secret != nil {
 		if created {
 			// A rebuilt secret may carry the ResourceVersion of a stale
@@ -174,10 +175,12 @@ func (r *StrimziSchemaRegistryReconciler) createDeployment(instance *strimziregi
 				return nil, err
 			}
 			jksResourceVersion = secret.ResourceVersion
+			jksContentHash = secretDataHash(secret)
 			logger.V(1).Info("Secret for Schema Registry KafkaStore TLS created successfully", "Secret.Name", secret.Name)
 		} else {
 			// createSecret returns the existing up-to-date secret instead of nil.
 			jksResourceVersion = secret.ResourceVersion
+			jksContentHash = secretDataHash(secret)
 		}
 	}
 
@@ -192,12 +195,14 @@ func (r *StrimziSchemaRegistryReconciler) createDeployment(instance *strimziregi
 		}
 		if clientAuthSecret != nil {
 			jksResourceVersion = clientAuthSecret.ResourceVersion
+			jksContentHash = secretDataHash(clientAuthSecret)
 		}
 	}
 
 	// Schema Registry REST API TLS secret
 	var TLSSecretName string
 	var tlsResourceVersion string
+	var tlsContentHash string
 	if instance.Spec.SecureHTTP {
 		if instance.Spec.TLSSecretName == "" {
 			TLSSecret, exists, err := r.createTLSSecret(instance, ctx, logger, kafkaClusterName)
@@ -222,6 +227,7 @@ func (r *StrimziSchemaRegistryReconciler) createDeployment(instance *strimziregi
 			// compares against a recorded value instead of rolling a freshly
 			// created deployment one extra time.
 			tlsResourceVersion = TLSSecret.ResourceVersion
+			tlsContentHash = secretDataHash(TLSSecret)
 		} else {
 			TLSSecretName = instance.Spec.TLSSecretName
 		}
@@ -230,12 +236,15 @@ func (r *StrimziSchemaRegistryReconciler) createDeployment(instance *strimziregi
 	// Track the KafkaUser secret version for SASL modes so credential changes
 	// trigger a rollout without rebuilding any JKS material.
 	saslUserResourceVersion := ""
+	saslUserContentHash := ""
 	if auth.NeedsSASL {
-		saslUserResourceVersion, err = r.getSASLUserSecretVersion(instance, ctx, logger)
+		saslUserSecret, err := r.getSASLUserSecret(instance, ctx, logger)
 		if err != nil {
-			logger.Error(err, "Failed to get KafkaUser secret version for SASL")
+			logger.Error(err, "Failed to get KafkaUser secret for SASL")
 			return nil, err
 		}
+		saslUserResourceVersion = saslUserSecret.ResourceVersion
+		saslUserContentHash = secretDataHash(saslUserSecret)
 	}
 
 	// Track the user-provided REST API TLS secret version so rotating the
@@ -248,6 +257,7 @@ func (r *StrimziSchemaRegistryReconciler) createDeployment(instance *strimziregi
 			return nil, err
 		}
 		tlsResourceVersion = userTLSSecret.ResourceVersion
+		tlsContentHash = secretDataHash(userTLSSecret)
 		// A standard kubernetes.io/tls (PEM) secret is converted to a JKS
 		// keystore in an operator-managed derived secret, which is what the
 		// pod mounts and references. The tlsVersion rollout annotation keeps
@@ -266,8 +276,28 @@ func (r *StrimziSchemaRegistryReconciler) createDeployment(instance *strimziregi
 		logger.Error(err, "Failed to build deployment spec")
 		return nil, err
 	}
+	applyContentHashMarkers(dep, jksContentHash, saslUserContentHash, tlsContentHash)
 	r.emitConfigOverriddenEvents(instance, configOverridden)
 	return dep, nil
+}
+
+// applyContentHashMarkers records the data hashes of the secrets the pods
+// consume. Rotation handlers compare these markers, so a metadata-only Secret
+// update does not roll pods while a real data change does (M-5).
+func applyContentHashMarkers(dep *apps.Deployment, jksHash, saslUserHash, tlsHash string) {
+	set := func(key, value string) {
+		if value == "" {
+			delete(dep.Spec.Template.Annotations, key)
+			return
+		}
+		if dep.Spec.Template.Annotations == nil {
+			dep.Spec.Template.Annotations = make(map[string]string)
+		}
+		dep.Spec.Template.Annotations[key] = value
+	}
+	set(jksContentHashKey, jksHash)
+	set(saslUserContentHashKey, saslUserHash)
+	set(tlsContentHashKey, tlsHash)
 }
 
 // buildDeploymentSpec builds the Deployment spec from the CR spec and pre-fetched external inputs.
@@ -890,6 +920,70 @@ func clientAuthNeedsTruststoreSecret(instance *strimziregistryoperatorv1beta1.St
 	return instance.Spec.ClientAuth && instance.Spec.SecureHTTP && !auth.NeedsTruststore
 }
 
+// validateKafkaListenerDependency checks that the Kafka listener selected by
+// the CR actually provides the transport and authentication the CR's
+// securityprotocol expects. Without this cross-check a matching listener name
+// with the wrong TLS/auth mode renders a Deployment that fails authentication
+// forever (H-3).
+func validateKafkaListenerDependency(
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	kafkaCluster *kafka.Kafka,
+	listenerName string,
+) error {
+	if kafkaCluster.Spec == nil || kafkaCluster.Spec.Kafka == nil {
+		// Status-only fixtures (and a Kafka CR that Strimzi has not
+		// materialized yet) have no spec listener to cross-check; the status
+		// lookup below still reports a missing/empty listener.
+		return nil
+	}
+	var listener *kafka.GenericKafkaListener
+	for i := range kafkaCluster.Spec.Kafka.Listeners {
+		if strings.EqualFold(kafkaCluster.Spec.Kafka.Listeners[i].Name, listenerName) {
+			listener = &kafkaCluster.Spec.Kafka.Listeners[i]
+			break
+		}
+	}
+	if listener == nil {
+		// The status.Listeners loop produces the richer available-listener
+		// error; this guards a Kafka CR whose spec and status are temporarily
+		// inconsistent.
+		return fmt.Errorf(
+			"listener %q is not defined in Kafka cluster %s/%s spec.kafka.listeners; requested by StrimziSchemaRegistry %s/%s",
+			listenerName, kafkaCluster.Name, kafkaCluster.Namespace, instance.Name, instance.Namespace)
+	}
+
+	protocol := instance.Spec.SecurityProtocol
+	if protocol == "" {
+		protocol = "SSL"
+	}
+	authType := kafka.KafkaListenerAuthenticationType("")
+	if listener.Authentication != nil {
+		authType = listener.Authentication.Type
+	}
+
+	expectsTLS := protocol == "SSL" || protocol == "SASL_SSL"
+	expectsSCRAM := protocol == "SASL_SSL" || protocol == "SASL_PLAINTEXT"
+	switch {
+	case listener.Tls != expectsTLS:
+		return fmt.Errorf(
+			"kafka listener %q on %s/%s has tls=%t but spec.securityprotocol=%s requires tls=%t; fix the listener or the CR (dependency mismatch)",
+			listenerName, kafkaCluster.Name, kafkaCluster.Namespace, listener.Tls, protocol, expectsTLS)
+	case protocol == "SSL" && authType != kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE:
+		return fmt.Errorf(
+			"kafka listener %q on %s/%s uses authentication %q but spec.securityprotocol=SSL requires tls client authentication; fix the listener or the CR (dependency mismatch)",
+			listenerName, kafkaCluster.Name, kafkaCluster.Namespace, authType)
+	case expectsSCRAM && authType != kafka.SCRAM_SHA_512_KAFKALISTENERAUTHENTICATIONTYPE:
+		return fmt.Errorf(
+			"kafka listener %q on %s/%s uses authentication %q but spec.securityprotocol=%s requires scram-sha-512; fix the listener or the CR (dependency mismatch)",
+			listenerName, kafkaCluster.Name, kafkaCluster.Namespace, authType, protocol)
+	case protocol == "PLAINTEXT" && authType != "":
+		return fmt.Errorf(
+			"kafka listener %q on %s/%s uses authentication %q but spec.securityprotocol=PLAINTEXT requires an unauthenticated listener; fix the listener or the CR (dependency mismatch)",
+			listenerName, kafkaCluster.Name, kafkaCluster.Namespace, authType)
+	}
+	return nil
+}
+
 func (r *StrimziSchemaRegistryReconciler) getKafkaBootstrapServers(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	ctx context.Context, logger logr.Logger) (string, string, error) {
 	// Get Kafka cluster name from the StrimziSchemaRegistry labels. This keeps
@@ -911,6 +1005,9 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaBootstrapServers(instance *str
 	if kafkaListener == "" {
 		kafkaListener = "tls"
 	}
+	if err := validateKafkaListenerDependency(instance, kafkaCluster, kafkaListener); err != nil {
+		return "", "", err
+	}
 	// A Kafka CR that Strimzi has not reconciled yet has a nil status. Treat
 	// it exactly like an empty listener set instead of dereferencing it: the
 	// operator must wait gracefully for the cluster, not panic.
@@ -922,6 +1019,15 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaBootstrapServers(instance *str
 		logger.V(1).Info("Found kafka listeners.", "Listener", listener.Name)
 		if strings.EqualFold(listener.Name, kafkaListener) {
 			kafkaBootstrapServer = listener.BootstrapServers
+			if strings.TrimSpace(kafkaBootstrapServer) == "" {
+				// Strimzi publishes the listener entry before its bootstrap
+				// address is usable. Treat that as a retryable
+				// dependency-not-ready state instead of rendering a
+				// Deployment with an empty bootstrap env (H-3).
+				return "", "", fmt.Errorf(
+					"listener %q on Kafka cluster %s/%s reports an empty bootstrap address; waiting for Strimzi to publish it (dependency not ready), requested by StrimziSchemaRegistry %s/%s",
+					kafkaListener, kafkaCluster.Name, kafkaCluster.Namespace, instance.Name, instance.Namespace)
+			}
 			logger.V(1).Info("Found specified kafka cluster listeners.", "Listener", kafkaListener, "kafkaBootstrap", kafkaBootstrapServer)
 			logger.V(1).Info("KafkaBootstrap", "Address", kafkaBootstrapServer)
 			return kafkaBootstrapServer, kafkaClusterName, nil
@@ -1004,17 +1110,17 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaUserSecret(instance *strimzire
 // getSASLUserSecretVersion returns the ResourceVersion of the KafkaUser secret
 // that carries the SCRAM credentials for SASL modes. This version is stored on
 // the deployment pod template so credential changes can trigger a rollout.
-func (r *StrimziSchemaRegistryReconciler) getSASLUserSecretVersion(
+func (r *StrimziSchemaRegistryReconciler) getSASLUserSecret(
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	ctx context.Context,
 	logger logr.Logger,
-) (string, error) {
+) (*v1.Secret, error) {
 	userSecret := &v1.Secret{}
 	if err := r.Get(ctx, types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}, userSecret); err != nil {
-		return "", err
+		return nil, err
 	}
-	logger.V(1).Info("SASL KafkaUser secret version", "Version", userSecret.ResourceVersion)
-	return userSecret.ResourceVersion, nil
+	logger.V(1).Info("SASL KafkaUser secret", "Version", userSecret.ResourceVersion, "ContentHash", secretDataHash(userSecret))
+	return userSecret, nil
 }
 
 // existingJKSSecret fetches the current -jks secret and reports whether it is
@@ -1222,9 +1328,11 @@ func (r *StrimziSchemaRegistryReconciler) createMTLSSecret(instance *strimziregi
 		}
 	}
 
+	caHash := caInputDigest(clusterSecret, nil)
+	userHash := secretDataHash(userSecret)
 	existing, upToDate, err := r.existingJKSSecret(instance, ctx, logger, func(secret *v1.Secret) bool {
-		return secret.Annotations[CAVersionKey] == clusterSecret.ResourceVersion &&
-			secret.Annotations[userVersionKey] == userSecret.ResourceVersion &&
+		return !contentMarkerChanged(secret.Annotations, caInputHashKey, CAVersionKey, caHash, clusterSecret.ResourceVersion) &&
+			!contentMarkerChanged(secret.Annotations, userInputHashKey, userVersionKey, userHash, userSecret.ResourceVersion) &&
 			validateManagedMTLSSecretData(secret) == nil
 	})
 	if err != nil {
@@ -1254,8 +1362,10 @@ func (r *StrimziSchemaRegistryReconciler) createMTLSSecret(instance *strimziregi
 				"user": instance.Name,
 			},
 			Annotations: map[string]string{
-				CAVersionKey:   clusterSecret.ResourceVersion,
-				userVersionKey: userSecret.ResourceVersion,
+				CAVersionKey:     clusterSecret.ResourceVersion,
+				caInputHashKey:   caHash,
+				userVersionKey:   userSecret.ResourceVersion,
+				userInputHashKey: userHash,
 			},
 		},
 		Type: v1.SecretTypeOpaque,
@@ -1293,8 +1403,9 @@ func (r *StrimziSchemaRegistryReconciler) createTruststoreSecret(instance *strim
 	}
 	clusterCACert := string(clusterSecret.Data["ca.crt"])
 
+	caHash := caInputDigest(clusterSecret, nil)
 	existing, upToDate, err := r.existingJKSSecret(instance, ctx, logger, func(secret *v1.Secret) bool {
-		return secret.Annotations[CAVersionKey] == clusterSecret.ResourceVersion &&
+		return !contentMarkerChanged(secret.Annotations, caInputHashKey, CAVersionKey, caHash, clusterSecret.ResourceVersion) &&
 			validateManagedTruststoreSecretData(secret) == nil
 	})
 	if err != nil {
@@ -1320,7 +1431,8 @@ func (r *StrimziSchemaRegistryReconciler) createTruststoreSecret(instance *strim
 				"user": instance.Name,
 			},
 			Annotations: map[string]string{
-				CAVersionKey: clusterSecret.ResourceVersion,
+				CAVersionKey:   clusterSecret.ResourceVersion,
+				caInputHashKey: caHash,
 			},
 		},
 		Type: v1.SecretTypeOpaque,
@@ -1915,7 +2027,9 @@ func (r *StrimziSchemaRegistryReconciler) createTLSSecret(instance *strimziregis
 				"user": instance.Name,
 			},
 			Annotations: map[string]string{
-				CAVersionKey: clusterCertSecret.ResourceVersion,
+				CAVersionKey:    clusterCertSecret.ResourceVersion,
+				caKeyVersionKey: clusterKeySecret.ResourceVersion,
+				caInputHashKey:  caInputDigest(clusterCertSecret, clusterKeySecret),
 			},
 		},
 		Type: v1.SecretTypeOpaque,
@@ -2098,6 +2212,7 @@ func (r *StrimziSchemaRegistryReconciler) updateExistingDeployment(
 	// Read the existing JKS secret ResourceVersion only when TLS material is
 	// required (read-only, no side effects).
 	jksResourceVersion := ""
+	jksContentHash := ""
 	if auth.NeedsTruststore || auth.NeedsKeystore || clientAuthNeedsTruststoreSecret(instance, auth) {
 		existingJKS := &v1.Secret{}
 		err = r.Get(ctx, types.NamespacedName{Name: instance.Name + jksSecretSuffix, Namespace: instance.Namespace}, existingJKS)
@@ -2109,22 +2224,27 @@ func (r *StrimziSchemaRegistryReconciler) updateExistingDeployment(
 				return nil, false, ownerErr
 			}
 			jksResourceVersion = existingJKS.ResourceVersion
+			jksContentHash = secretDataHash(existingJKS)
 		}
 	}
 
 	// Read the KafkaUser secret ResourceVersion for SASL modes so the
 	// annotation-based rollout marker is preserved across spec updates.
 	saslUserResourceVersion := ""
+	saslUserContentHash := ""
 	if auth.NeedsSASL {
-		saslUserResourceVersion, err = r.getSASLUserSecretVersion(instance, ctx, logger)
+		saslUserSecret, err := r.getSASLUserSecret(instance, ctx, logger)
 		if err != nil {
-			return nil, false, fmt.Errorf("failed to get KafkaUser secret version: %w", err)
+			return nil, false, fmt.Errorf("failed to get KafkaUser secret: %w", err)
 		}
+		saslUserResourceVersion = saslUserSecret.ResourceVersion
+		saslUserContentHash = secretDataHash(saslUserSecret)
 	}
 
 	// Determine TLSSecretName without creating any secrets
 	TLSSecretName := ""
 	tlsResourceVersion := ""
+	tlsContentHash := ""
 	if instance.Spec.SecureHTTP {
 		if instance.Spec.TLSSecretName != "" {
 			TLSSecretName = instance.Spec.TLSSecretName
@@ -2136,6 +2256,7 @@ func (r *StrimziSchemaRegistryReconciler) updateExistingDeployment(
 				return nil, false, fmt.Errorf("failed to get user-provided TLS secret: %w", err)
 			}
 			tlsResourceVersion = userTLSSecret.ResourceVersion
+			tlsContentHash = secretDataHash(userTLSSecret)
 			// A standard kubernetes.io/tls (PEM) secret is converted to a JKS
 			// keystore in an operator-managed derived secret, which is what
 			// the pod mounts and references. This also self-heals a deleted
@@ -2162,6 +2283,7 @@ func (r *StrimziSchemaRegistryReconciler) updateExistingDeployment(
 					return nil, false, ownerErr
 				}
 				tlsResourceVersion = tlsSecret.ResourceVersion
+				tlsContentHash = secretDataHash(tlsSecret)
 			}
 		}
 	}
@@ -2171,21 +2293,16 @@ func (r *StrimziSchemaRegistryReconciler) updateExistingDeployment(
 	if err != nil {
 		return nil, false, err
 	}
-
-	// Preserve the operator-managed rollout markers the desired build cannot
-	// determine because their secret is currently missing (recreation
-	// pending in the rotation handlers). buildDeploymentSpec records the
-	// secret's ResourceVersion whenever the secret exists, so a spec patch
-	// would otherwise drop the marker — and the next rotation check would
-	// see it missing and roll the pods a second time. When the secret
-	// exists, the desired value (the current ResourceVersion) is fresher and
-	// wins, so a pending rollout is never suppressed.
-	if instance.Spec.SecureHTTP && instance.Spec.TLSSecretName == "" && tlsResourceVersion == "" {
-		preservePodTemplateAnnotation(found, desired, tlsVersionKey)
-	}
-	if jksResourceVersion == "" &&
-		(auth.NeedsTruststore || auth.NeedsKeystore || clientAuthNeedsTruststoreSecret(instance, auth)) {
-		preservePodTemplateAnnotation(found, desired, jksVersionKey)
+	applyContentHashMarkers(desired, jksContentHash, saslUserContentHash, tlsContentHash)
+	// Rotation/rollout markers are owned exclusively by the rotation handlers.
+	// A spec patch must never reset them: the secret values read here can be
+	// a cache generation behind a rotation that just persisted newer markers,
+	// and rewriting them would start another rollout that fights the rotation.
+	for _, key := range []string{
+		jksVersionKey, tlsVersionKey, saslUserVersionKey,
+		jksContentHashKey, tlsContentHashKey, saslUserContentHashKey,
+	} {
+		preservePodTemplateAnnotation(found, desired, key)
 	}
 
 	// Compute desired spec hash
@@ -2328,8 +2445,19 @@ func deploymentSpecDrifted(found, desired *apps.Deployment, pinReplicas bool) bo
 // drift in fields the operator actually manages.
 func podTemplateEqual(found, desired *v1.PodTemplateSpec) bool {
 	live := found.DeepCopy()
-	normalizePodSpecForCompare(&live.Spec, &desired.Spec)
-	return equality.Semantic.DeepEqual(*live, *desired)
+	want := desired.DeepCopy()
+	normalizePodSpecForCompare(&live.Spec, &want.Spec)
+	// Content-hash markers are rollout bookkeeping written by the rotation
+	// handlers, not part of the functional pod template. Comparing them here
+	// would make a missing marker look like spec drift and fight the handlers.
+	for _, key := range []string{
+		jksVersionKey, tlsVersionKey, saslUserVersionKey,
+		jksContentHashKey, tlsContentHashKey, saslUserContentHashKey,
+	} {
+		delete(live.Annotations, key)
+		delete(want.Annotations, key)
+	}
+	return equality.Semantic.DeepEqual(*live, *want)
 }
 
 // normalizePodSpecForCompare clears API-server defaults on the live pod spec

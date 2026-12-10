@@ -73,13 +73,13 @@ var _ = Describe("StrimziSchemaRegistry e2e SASL truststore rotation scenario", 
 		beforeJKSVersion := before.ResourceVersion
 		beforeCAVersion := before.Annotations[caVersionAnnotationKey]
 
-		By("simulating a cluster CA rotation by bumping the CA cert secret version")
-		bumpSecretVersion(ctx, scenario.ClusterName+"-cluster-ca-cert", "e2e.randsw.code/sasl-ca-rotation")
+		By("simulating a CA input change by staling the truststore hash and refreshing the CA secret event")
+		simulateCARotationTrigger(ctx, jksSecretName, scenario.ClusterName+"-cluster-ca-cert")
 
 		By("waiting for the truststore-only rebuild")
 		// Compare against the CA cert secret's CURRENT version (see the
-		// cluster CA rotation scenario): Strimzi may rewrite its own CA secret
-		// after the bump, and the operator records whichever version it sees.
+		// cluster CA rotation scenario): the simulated event bumps the CA
+		// secret version, and the operator records whichever version it sees.
 		var rebuilt *corev1.Secret
 		Eventually(func(g Gomega) {
 			current := &corev1.Secret{}
@@ -116,18 +116,18 @@ var _ = Describe("StrimziSchemaRegistry e2e SASL truststore rotation scenario", 
 		By("recording the truststore secret after the CA rotation")
 		afterCA := waitForSecretWithKey(ctx, jksSecretName, "truststore.jks")
 		afterCAResourceVersion := afterCA.ResourceVersion
-		// The CA version the truststore was built from: a later rebuild is only
-		// legitimate when the cluster CA secret version moves past this value,
-		// because Strimzi may rewrite its own CA secrets on its schedule.
-		caVersionBeforeSCRAM := afterCA.Annotations[caVersionAnnotationKey]
+		// The CA input hash the truststore was built from: a later rebuild is
+		// only legitimate when the CA data hash moves, because Strimzi may
+		// rewrite its own CA secret metadata on its schedule (M-5).
+		caInputHashBeforeSCRAM := afterCA.Annotations[caInputHashAnnotationKey]
 
 		By("recording the deployment's SASL credential marker before the rotation")
 		beforeUserVersion := deploymentFor(ctx, fixture.Name).Spec.Template.Annotations[saslUserVersionAnnotationKey]
 		Expect(beforeUserVersion).NotTo(BeEmpty(),
 			"the deployment must record the KafkaUser secret version from creation")
 
-		By("simulating a SCRAM credential rotation by bumping the KafkaUser secret version")
-		bumpSecretVersion(ctx, fixture.Name, "e2e.randsw.code/sasl-credential-rotation")
+		By("simulating a credential data change without invalidating the live SCRAM password")
+		bumpSecretData(ctx, fixture.Name, "e2e_rotation_marker")
 
 		By("waiting for the deployment to record a rotated SASL secret version")
 		// The annotation is not pinned to one resourceVersion: Strimzi's user
@@ -152,24 +152,16 @@ var _ = Describe("StrimziSchemaRegistry e2e SASL truststore rotation scenario", 
 		// version against a hard snapshot raced exactly that rewrite.
 		var current *corev1.Secret
 		Eventually(func(g Gomega) {
-			caCertSecret := &corev1.Secret{}
-			g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-				Name:      scenario.ClusterName + "-cluster-ca-cert",
-				Namespace: scenario.Namespace,
-			}, caCertSecret)).To(Succeed())
-
 			current = &corev1.Secret{}
 			g.Expect(k8sClient.Get(ctx, types.NamespacedName{
 				Name:      jksSecretName,
 				Namespace: scenario.Namespace,
 			}, current)).To(Succeed())
 			g.Expect(current.Data).To(HaveKey("truststore.jks"))
-			g.Expect(current.Annotations).To(HaveKeyWithValue(caVersionAnnotationKey, caCertSecret.ResourceVersion),
-				"the truststore must track the current cluster CA version")
 
-			if caCertSecret.ResourceVersion == caVersionBeforeSCRAM {
+			if current.Annotations[caInputHashAnnotationKey] == caInputHashBeforeSCRAM {
 				g.Expect(current.ResourceVersion).To(Equal(afterCAResourceVersion),
-					"a SCRAM credential rotation must not rebuild the truststore")
+					"a SCRAM credential rotation must not rebuild the truststore when the CA data is unchanged")
 			}
 		}, statusTimeout, 2*time.Second).Should(Succeed())
 		Expect(current.Data).NotTo(HaveKey("keystore.jks"))

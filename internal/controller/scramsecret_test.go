@@ -86,6 +86,9 @@ var _ = Describe("Reconcile with a missing KafkaUser SCRAM credential secret (C-
 					Port: 9092,
 					Tls:  false,
 					Type: kafka.INTERNAL_KAFKALISTENERTYPE,
+					Authentication: &kafka.KafkaListenerAuthentication{
+						Type: kafka.SCRAM_SHA_512_KAFKALISTENERAUTHENTICATIONTYPE,
+					},
 				}},
 				Version: "4.1.0",
 			}},

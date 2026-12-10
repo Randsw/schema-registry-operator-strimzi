@@ -82,6 +82,21 @@ const saslUserVersionKey = keyPrefix + "/saslUserSecretVersion"
 const tlsVersionKey = keyPrefix + "/tlsVersion"
 const jksVersionKey = keyPrefix + "/jksVersion"
 
+// Content-hash markers complement the resourceVersion markers above. They are
+// what rotation and rollout decisions use when present, so a metadata-only
+// Secret update (labels, annotations, managedFields) does not restart pods;
+// the resourceVersion markers are still written on real data changes for
+// backward compatibility and diagnostics (M-5).
+const (
+	caKeyVersionKey        = keyPrefix + "/caKeyVersion"
+	caInputHashKey         = keyPrefix + "/caInputHash"
+	userInputHashKey       = keyPrefix + "/userInputHash"
+	saslUserInputHashKey   = keyPrefix + "/saslUserInputHash"
+	jksContentHashKey      = keyPrefix + "/jksContentHash"
+	tlsContentHashKey      = keyPrefix + "/tlsContentHash"
+	saslUserContentHashKey = keyPrefix + "/saslUserContentHash"
+)
+
 // tlsCertRenewalThreshold is how close to expiry the operator-managed REST
 // API TLS certificate must be before it is renewed. It is a variable so
 // tests can force renewal with normally-signed certificates.
@@ -904,7 +919,7 @@ func (r *StrimziSchemaRegistryReconciler) handleMTLSSecretRotation(
 			logger.Error(err, "Failed to get recreated jks secret for the rollout annotation")
 			return ctrl.Result{}, err
 		}
-		patched, err := r.rollDeploymentForSecretVersion(ctx, instance, logger, jksVersionKey, recreated.ResourceVersion, "jks secret recreation")
+		patched, err := r.rollDeploymentForSecretData(ctx, instance, logger, jksVersionKey, jksContentHashKey, secretDataHash(recreated), recreated.ResourceVersion, "jks secret recreation")
 		if err != nil {
 			logger.Error(err, "Failed to roll deployment after jks secret recreation")
 			return ctrl.Result{}, err
@@ -926,8 +941,9 @@ func (r *StrimziSchemaRegistryReconciler) handleMTLSSecretRotation(
 		logger.Error(err, "Failed to get StrimziSchemaRegistry user secret.")
 		return ctrl.Result{}, err
 	}
-	if userSecret.ResourceVersion != curr_secret.Annotations[userVersionKey] {
-		logger.Info("User secret for ssr KafkaStore is changed")
+	if contentMarkerChanged(curr_secret.Annotations, userInputHashKey, userVersionKey,
+		secretDataHash(userSecret), userSecret.ResourceVersion) {
+		logger.Info("User secret data for ssr KafkaStore is changed")
 		userSecretChanged = true
 	}
 	// Get cluster CA secret
@@ -937,8 +953,9 @@ func (r *StrimziSchemaRegistryReconciler) handleMTLSSecretRotation(
 		logger.Error(err, "Failed to get StrimziSchemaRegistry cluster ca secret.")
 		return ctrl.Result{}, err
 	}
-	if CAsecret.ResourceVersion != curr_secret.Annotations[CAVersionKey] {
-		logger.Info("Kafka cluster CA secret is changed")
+	if contentMarkerChanged(curr_secret.Annotations, caInputHashKey, CAVersionKey,
+		caInputDigest(CAsecret, nil), CAsecret.ResourceVersion) {
+		logger.Info("Kafka cluster CA data is changed")
 		clusterCASecretChanged = true
 	}
 
@@ -947,7 +964,7 @@ func (r *StrimziSchemaRegistryReconciler) handleMTLSSecretRotation(
 		// after a failed Deployment update (e.g. a 409 Conflict): drive the
 		// check from the pod-template annotation instead of the secret's
 		// change markers, which already match here.
-		patched, err := r.rollDeploymentForSecretVersion(ctx, instance, logger, jksVersionKey, curr_secret.ResourceVersion, "jks secret")
+		patched, err := r.rollDeploymentForSecretData(ctx, instance, logger, jksVersionKey, jksContentHashKey, secretDataHash(curr_secret), curr_secret.ResourceVersion, "jks secret")
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -1009,7 +1026,7 @@ func (r *StrimziSchemaRegistryReconciler) handleMTLSSecretRotation(
 	}
 	monitoring.StrimziSchemaRegistrySecretRotationTotal.Inc()
 	logger.Info("Creating new jks secret after user or cluster CA secret changed was successful")
-	patched, err := r.rollDeploymentForSecretVersion(ctx, instance, logger, jksVersionKey, newSecret.ResourceVersion, "user or cluster CA secret change")
+	patched, err := r.rollDeploymentForSecretData(ctx, instance, logger, jksVersionKey, jksContentHashKey, secretDataHash(newSecret), newSecret.ResourceVersion, "user or cluster CA secret change")
 	if err != nil {
 		logger.Error(err, "Failed to roll deployment after user or cluster CA secret changed")
 		return ctrl.Result{}, err
@@ -1061,7 +1078,8 @@ func (r *StrimziSchemaRegistryReconciler) handleSASLSecretRotation(
 		} else if _, ownerErr := r.ensureManagedBy(instance, curr_secret, "Secret", ownershipPolicyRejectUnowned); ownerErr != nil {
 			logger.Error(ownerErr, "Refusing to use a JKS secret not owned by this StrimziSchemaRegistry")
 			return ctrl.Result{}, ownerErr
-		} else if curr_secret.Annotations[CAVersionKey] != CAsecret.ResourceVersion ||
+		} else if contentMarkerChanged(curr_secret.Annotations, caInputHashKey, CAVersionKey,
+			caInputDigest(CAsecret, nil), CAsecret.ResourceVersion) ||
 			!managedSecretDigestIntact(curr_secret) ||
 			validateManagedTruststoreSecretData(curr_secret) != nil {
 			clusterCASecretChanged = true
@@ -1085,7 +1103,7 @@ func (r *StrimziSchemaRegistryReconciler) handleSASLSecretRotation(
 			}
 		}
 		monitoring.StrimziSchemaRegistrySecretRotationTotal.Inc()
-		patched, err := r.rollDeploymentForSecretVersion(ctx, instance, logger, jksVersionKey, newSecret.ResourceVersion, "cluster CA secret change")
+		patched, err := r.rollDeploymentForSecretData(ctx, instance, logger, jksVersionKey, jksContentHashKey, secretDataHash(newSecret), newSecret.ResourceVersion, "cluster CA secret change")
 		if err != nil {
 			logger.Error(err, "Failed to roll deployment after cluster CA secret changed")
 			return ctrl.Result{}, err
@@ -1100,7 +1118,7 @@ func (r *StrimziSchemaRegistryReconciler) handleSASLSecretRotation(
 	// after a failed Deployment update: drive the check from the pod-template
 	// annotation instead of the secret's change markers, which already match.
 	if currJKSSecret != nil {
-		patched, err := r.rollDeploymentForSecretVersion(ctx, instance, logger, jksVersionKey, currJKSSecret.ResourceVersion, "jks secret")
+		patched, err := r.rollDeploymentForSecretData(ctx, instance, logger, jksVersionKey, jksContentHashKey, secretDataHash(currJKSSecret), currJKSSecret.ResourceVersion, "jks secret")
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -1160,7 +1178,7 @@ func (r *StrimziSchemaRegistryReconciler) handleClientAuthTruststoreRotation(
 	// secret's current ResourceVersion. This also retries a rollout whose
 	// Deployment update previously failed with a conflict, and is a no-op
 	// (no spurious rollout) once the annotation matches.
-	patched, err := r.rollDeploymentForSecretVersion(ctx, instance, logger, jksVersionKey, secret.ResourceVersion, "client-auth truststore change")
+	patched, err := r.rollDeploymentForSecretData(ctx, instance, logger, jksVersionKey, jksContentHashKey, secretDataHash(secret), secret.ResourceVersion, "client-auth truststore change")
 	if err != nil {
 		logger.Error(err, "Failed to roll deployment after client-auth truststore change")
 		return ctrl.Result{}, err
@@ -1186,11 +1204,13 @@ func (r *StrimziSchemaRegistryReconciler) saslUserSecretChanged(
 		}
 		return false, err
 	}
-	recorded := ""
 	if dep.Spec.Template.Annotations != nil {
-		recorded = dep.Spec.Template.Annotations[saslUserVersionKey]
+		if recordedHash := dep.Spec.Template.Annotations[saslUserContentHashKey]; recordedHash != "" {
+			return recordedHash != secretDataHash(userSecret), nil
+		}
+		return dep.Spec.Template.Annotations[saslUserVersionKey] != userSecret.ResourceVersion, nil
 	}
-	return recorded != userSecret.ResourceVersion, nil
+	return true, nil
 }
 
 // rollDeploymentForSASLUserSecret records the current KafkaUser secret version
@@ -1214,6 +1234,7 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSASLUserSecret(
 		dep.Spec.Template.Annotations = make(map[string]string)
 	}
 	dep.Spec.Template.Annotations[saslUserVersionKey] = userSecret.ResourceVersion
+	dep.Spec.Template.Annotations[saslUserContentHashKey] = secretDataHash(userSecret)
 	return dep, nil
 }
 
@@ -1267,6 +1288,60 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSecretVersion(
 	logger.Info("Deployment rolled after "+reason,
 		"Deployment.Name", instance.Name+deploySuffix, "Deployment.Namespace", instance.Namespace,
 		"Annotation", annotationKey, "Secret.Version", secretVersion)
+	return true, nil
+}
+
+// rollDeploymentForSecretData is the content-aware form of
+// rollDeploymentForSecretVersion: it patches the pod template only when the
+// Secret data hash changed, so a metadata-only Secret update does not roll
+// pods (M-5). The resourceVersion marker is written alongside the content hash
+// when a real change occurs, preserving the existing diagnostics and rollout
+// marker contract.
+func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSecretData(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	logger logr.Logger,
+	versionKey, contentHashKey, contentHash, secretVersion, reason string,
+) (bool, error) {
+	dep := &apps.Deployment{}
+	if err := r.Get(ctx, types.NamespacedName{Name: instance.Name + deploySuffix, Namespace: instance.Namespace}, dep); err != nil {
+		if errors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if _, err := r.ensureManagedBy(instance, dep, "Deployment", ownershipPolicyRejectUnowned); err != nil {
+		return false, err
+	}
+	currentHash := ""
+	currentVersion := ""
+	if dep.Spec.Template.Annotations != nil {
+		currentHash = dep.Spec.Template.Annotations[contentHashKey]
+		currentVersion = dep.Spec.Template.Annotations[versionKey]
+	}
+	if contentHash != "" && currentHash != "" {
+		if currentHash == contentHash {
+			return false, nil
+		}
+	} else if currentVersion == secretVersion {
+		// Legacy Deployment without a content marker: fall back to the
+		// resourceVersion so the first real rotation stamps the hash, while
+		// a steady-state reconcile stays a no-op.
+		return false, nil
+	}
+	if dep.Spec.Template.Annotations == nil {
+		dep.Spec.Template.Annotations = make(map[string]string)
+	}
+	if contentHash != "" {
+		dep.Spec.Template.Annotations[contentHashKey] = contentHash
+	}
+	dep.Spec.Template.Annotations[versionKey] = secretVersion
+	if err := r.Update(ctx, dep); err != nil {
+		return false, err
+	}
+	logger.Info("Deployment rolled after "+reason,
+		"Deployment.Name", instance.Name+deploySuffix, "Deployment.Namespace", instance.Namespace,
+		"Annotation", versionKey, "Secret.Version", secretVersion, "ContentHash", contentHash)
 	return true, nil
 }
 
@@ -1636,11 +1711,14 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 	// converging legacy secrets on the first reconcile after an operator
 	// upgrade.
 	caCertSecret := &v1.Secret{}
+	caKeySecret := &v1.Secret{}
 	caChanged := false
+	certFound := false
+	keyFound := false
 	err = r.Get(ctx, types.NamespacedName{Name: strimziClusterName + clusterCASuffix, Namespace: instance.Namespace}, caCertSecret)
 	switch {
 	case err == nil:
-		caChanged = tlsSecret.Annotations[CAVersionKey] != caCertSecret.ResourceVersion
+		certFound = true
 	case errors.IsNotFound(err):
 		// The cluster CA secret is gone: the version cannot be compared, so
 		// only the expiry-based renewal applies this pass.
@@ -1650,14 +1728,51 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 		logger.Error(err, "Failed to get cluster CA cert secret for the CA-version renewal check")
 		return ctrl.Result{}, 0, err
 	}
+	if certFound {
+		err = r.Get(ctx, types.NamespacedName{Name: strimziClusterName + clusterCAKeySuffix, Namespace: instance.Namespace}, caKeySecret)
+		switch {
+		case err == nil:
+			keyFound = true
+		case errors.IsNotFound(err):
+			logger.Info("Cluster CA key secret not found; using the cert version for the CA renewal check",
+				"Secret.Name", strimziClusterName+clusterCAKeySuffix)
+		default:
+			logger.Error(err, "Failed to get cluster CA key secret for the CA-version renewal check")
+			return ctrl.Result{}, 0, err
+		}
+	}
+	if certFound {
+		if recordedHash := tlsSecret.Annotations[caInputHashKey]; recordedHash != "" {
+			var key *v1.Secret
+			if keyFound {
+				key = caKeySecret
+			}
+			caChanged = recordedHash != caInputDigest(caCertSecret, key)
+		} else {
+			// Legacy secrets recorded only the cert resourceVersion. Include
+			// the key version when it exists so a cert-first/key-first skew
+			// converges on the first reconcile after the upgrade (H-7).
+			caChanged = tlsSecret.Annotations[CAVersionKey] != caCertSecret.ResourceVersion
+			// Only compare the key version when it was recorded: adding the
+			// key marker to every legacy secret would force a needless
+			// renewal on upgrade. A key-first rotation of a legacy secret is
+			// still caught as soon as the CA cert bundle changes, and every
+			// secret written by this release records the key marker.
+			if keyFound && tlsSecret.Annotations[caKeyVersionKey] != "" && !caChanged {
+				caChanged = tlsSecret.Annotations[caKeyVersionKey] != caKeySecret.ResourceVersion
+			}
+		}
+	}
 
 	var renewReason string
 	if caChanged {
-		logger.Info("Cluster CA rotated; renewing the REST API TLS certificate",
+		logger.Info("Cluster CA inputs rotated; renewing the REST API TLS certificate",
 			"ClusterCASecret", strimziClusterName+clusterCASuffix,
 			"RecordedCAVersion", tlsSecret.Annotations[CAVersionKey],
-			"CurrentCAVersion", caCertSecret.ResourceVersion)
-		renewReason = fmt.Sprintf("cluster CA secret %s changed", strimziClusterName+clusterCASuffix)
+			"CurrentCAVersion", caCertSecret.ResourceVersion,
+			"RecordedCAKeyVersion", tlsSecret.Annotations[caKeyVersionKey],
+			"CurrentCAKeyVersion", caKeySecret.ResourceVersion)
+		renewReason = fmt.Sprintf("cluster CA cert/key inputs for %s changed", strimziClusterName)
 	} else if validationErr := validateManagedTLSSecret(tlsSecret); validationErr != nil {
 		// H-2: malformed or tampered managed material must be regenerated in
 		// place, not logged and skipped until the next source rotation.
@@ -1686,7 +1801,7 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 			// still be pending after a failed Deployment update: drive the
 			// check from the tlsVersion pod-template annotation instead of
 			// the secret's change markers, which already match here.
-			patched, err := r.rollDeploymentForSecretVersion(ctx, instance, logger, tlsVersionKey, tlsSecret.ResourceVersion, "REST API TLS secret")
+			patched, err := r.rollDeploymentForSecretData(ctx, instance, logger, tlsVersionKey, tlsContentHashKey, secretDataHash(tlsSecret), tlsSecret.ResourceVersion, "REST API TLS secret")
 			if err != nil {
 				return ctrl.Result{}, 0, err
 			}
@@ -1726,7 +1841,7 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 	// a rollout even though the JKS secret itself did not change. The check
 	// is driven from the pod-template annotation, so a Deployment update
 	// that failed with a conflict is retried on the next reconcile.
-	patched, err := r.rollDeploymentForSecretVersion(ctx, instance, logger, tlsVersionKey, newSecret.ResourceVersion, "REST API TLS certificate renewal")
+	patched, err := r.rollDeploymentForSecretData(ctx, instance, logger, tlsVersionKey, tlsContentHashKey, secretDataHash(newSecret), newSecret.ResourceVersion, "REST API TLS certificate renewal")
 	if err != nil {
 		logger.Error(err, "Failed to roll deployment after TLS certificate renewal")
 		return ctrl.Result{}, 0, err
@@ -1799,7 +1914,7 @@ func (r *StrimziSchemaRegistryReconciler) recreateMissingTLSSecret(
 	// check is driven from the tlsVersion pod-template annotation, so a
 	// Deployment update that failed with a conflict is retried on the next
 	// reconcile.
-	patched, err := r.rollDeploymentForSecretVersion(ctx, instance, logger, tlsVersionKey, newSecret.ResourceVersion, "TLS secret recreation")
+	patched, err := r.rollDeploymentForSecretData(ctx, instance, logger, tlsVersionKey, tlsContentHashKey, secretDataHash(newSecret), newSecret.ResourceVersion, "TLS secret recreation")
 	if err != nil {
 		logger.Error(err, "Failed to roll deployment after TLS secret recreation")
 		return ctrl.Result{}, err
@@ -1860,8 +1975,15 @@ func (r *StrimziSchemaRegistryReconciler) handleUserTLSSecretRotation(
 		}
 	}
 	current := ""
+	currentHash := ""
 	if dep.Spec.Template.Annotations != nil {
 		current = dep.Spec.Template.Annotations[tlsVersionKey]
+		currentHash = dep.Spec.Template.Annotations[tlsContentHashKey]
+	}
+	contentHash := secretDataHash(userSecret)
+	upToDate := current == userSecret.ResourceVersion
+	if currentHash != "" {
+		upToDate = currentHash == contentHash
 	}
 	expectedMount := restAPITLSMountSecretName(instance, userSecret)
 	currentMount := restAPITLSVolumeSecretName(dep)
@@ -1871,7 +1993,7 @@ func (r *StrimziSchemaRegistryReconciler) handleUserTLSSecretRotation(
 	// once even without a user-secret rotation. A deployment without a
 	// secret-backed rest-api-tls volume has no mount to repoint and must not
 	// be rolled on every reconcile (that would requeue forever).
-	if current == userSecret.ResourceVersion && (currentMount == "" || currentMount == expectedMount) {
+	if upToDate && (currentMount == "" || currentMount == expectedMount) {
 		return ctrl.Result{}, nil
 	}
 	// When the user secret shape changed (pre-built keystore ↔
@@ -1885,6 +2007,7 @@ func (r *StrimziSchemaRegistryReconciler) handleUserTLSSecretRotation(
 		dep.Spec.Template.Annotations = make(map[string]string)
 	}
 	dep.Spec.Template.Annotations[tlsVersionKey] = userSecret.ResourceVersion
+	dep.Spec.Template.Annotations[tlsContentHashKey] = contentHash
 	if err := r.Update(ctx, dep); err != nil {
 		logger.Error(err, "Failed to roll deployment after user TLS secret rotation")
 		return ctrl.Result{}, err

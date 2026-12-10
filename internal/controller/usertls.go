@@ -18,8 +18,6 @@ package controller
 
 import (
 	"context"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"strings"
 
@@ -128,43 +126,20 @@ func validateUserTLSSecret(instance *strimziregistryoperatorv1beta1.StrimziSchem
 }
 
 // pemTLSSecretMaterialError returns a non-empty message when the PEM material
-// of a kubernetes.io/tls-shaped user TLS secret does not parse. Validating
-// the material here surfaces a broken secret as Ready=False/InvalidTLSSecret
-// (with a Warning event) before any resource is created, instead of a late
-// ReconcileError from the JKS conversion deep in the certificate pipeline.
-// tls.crt must parse as a certificate chain (the same parser the conversion
-// pipeline applies to ca.crt); tls.key must decode as a PEM private key in a
-// format the conversion accepts.
+// of a kubernetes.io/tls-shaped user TLS secret is unusable. It runs the same
+// key-match and ordered chain validation as the conversion pipeline, so a
+// mismatched key, an unsupported key algorithm (including Ed25519) or a broken
+// ca.crt surfaces as Ready=False/InvalidTLSSecret instead of a late
+// ReconcileError (M-9/M-10/M-11).
 func pemTLSSecretMaterialError(secretName string, secret *v1.Secret) string {
-	if _, err := certprocessor.StringToCertificates(string(secret.Data["tls.crt"])); err != nil {
-		return fmt.Sprintf("user-provided TLS secret %q has an unparseable tls.crt: %v", secretName, err)
-	}
-	if !pemPrivateKeyParses(string(secret.Data["tls.key"])) {
-		return fmt.Sprintf("user-provided TLS secret %q has an unparseable tls.key: no PEM private key block (PKCS#1, SEC1 EC or PKCS#8) could be parsed", secretName)
+	if err := certprocessor.ValidatePEMCertificateChain(
+		string(secret.Data["tls.crt"]),
+		string(secret.Data["tls.key"]),
+		string(secret.Data["ca.crt"]),
+	); err != nil {
+		return fmt.Sprintf("user-provided TLS secret %q has invalid PEM TLS material: %v", secretName, err)
 	}
 	return ""
-}
-
-// pemPrivateKeyParses reports whether keyPEM holds a PEM block that parses as
-// a private key in any of the formats the conversion pipeline accepts:
-// PKCS#1 RSA, SEC1 EC and PKCS#8 (which also covers Ed25519). The check is
-// deliberately more permissive than the cluster CA key parser
-// (certprocessor.StringToPrivateKey, which only needs RSA and ECDSA): a user
-// TLS key in another supported format must not be rejected at validation
-// time when the pipeline could consume it.
-func pemPrivateKeyParses(keyPEM string) bool {
-	block, _ := pem.Decode([]byte(keyPEM))
-	if block == nil {
-		return false
-	}
-	if _, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
-		return true
-	}
-	if _, err := x509.ParseECPrivateKey(block.Bytes); err == nil {
-		return true
-	}
-	_, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	return err == nil
 }
 
 // buildDerivedJKSSecret converts the PEM user TLS secret into the JKS
@@ -202,6 +177,7 @@ func (r *StrimziSchemaRegistryReconciler) buildDerivedJKSSecret(
 			},
 			Annotations: map[string]string{
 				userSecretVersionKey: userSecret.ResourceVersion,
+				userInputHashKey:     secretDataHash(userSecret),
 			},
 		},
 		Type: v1.SecretTypeOpaque,
@@ -242,7 +218,8 @@ func (r *StrimziSchemaRegistryReconciler) ensureDerivedJKSSecret(
 		if _, ownerErr := r.ensureManagedBy(instance, existing, "Secret", ownershipPolicyRejectUnowned); ownerErr != nil {
 			return ownerErr
 		}
-		if existing.Annotations[userSecretVersionKey] == userSecret.ResourceVersion &&
+		if !contentMarkerChanged(existing.Annotations, userInputHashKey, userSecretVersionKey,
+			secretDataHash(userSecret), userSecret.ResourceVersion) &&
 			managedSecretDigestIntact(existing) &&
 			validateManagedDerivedJKSSecretData(existing) == nil {
 			logger.V(1).Info("Derived JKS secret is up-to-date", "Secret.Name", name)
