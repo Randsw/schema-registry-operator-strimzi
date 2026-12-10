@@ -1,3 +1,9 @@
+## [1.21.2](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.21.1...1.21.2) (2026-12-10)
+
+### 🛠 Fixes
+
+* **phase-2:** Strimzi discovery and rotation convergence ([#367](https://github.com/Randsw/schema-registry-operator-strimzi/issues/367)) ([a6a0aa3](https://github.com/Randsw/schema-registry-operator-strimzi/commit/a6a0aa35dccecd4f855da77783ac3bb58e6193e8))
+
 ## [1.21.1](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.21.0...1.21.1) (2026-12-09)
 
 ### 🦊 CI/CD
