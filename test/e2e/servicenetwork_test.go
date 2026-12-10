@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -109,6 +110,32 @@ var _ = Describe("StrimziSchemaRegistry e2e service networking scenario", Ordere
 			"expected the foreign-namespace probe to be blocked, got output %q", out)
 		Expect(out).NotTo(ContainSubstring("{}"),
 			"expected the foreign-namespace probe to be blocked by the NetworkPolicy")
+
+		By("enabling cross-namespace ingress and waiting for the NetworkPolicy update")
+		Expect(applyRegistryCR(ctx, false, false, nil, func(spec *v1beta1.StrimziSchemaRegistrySpec) {
+			spec.NetworkPolicy = &v1beta1.NetworkPolicy{
+				Enabled:                    true,
+				AllowCrossNamespaceIngress: true,
+			}
+		})).To(Succeed())
+		Eventually(func(g Gomega) {
+			updated := &networkingv1.NetworkPolicy{}
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+				Name:      scenario.RegistryName + "-network-policy",
+				Namespace: scenario.Namespace,
+			}, updated)).To(Succeed())
+			g.Expect(updated.Spec.Ingress).To(HaveLen(1))
+			g.Expect(updated.Spec.Ingress[0].From).To(BeEmpty(),
+				"allowcrossnamespaceingress must remove the same-namespace ingress restriction")
+		}, statusTimeout, 2*time.Second).Should(Succeed())
+
+		By("probing the foreign namespace again (now allowed)")
+		Eventually(func(g Gomega) {
+			out, err := blockedProbe.curl(ctx, registryServiceURL())
+			g.Expect(err).NotTo(HaveOccurred(), "the foreign probe should now be allowed, output %q", out)
+			g.Expect(out).To(ContainSubstring("{}"),
+				"expected the cross-namespace ingress toggle to allow the foreign probe")
+		}, statusTimeout, 2*time.Second).Should(Succeed())
 	})
 })
 
