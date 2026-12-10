@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -82,7 +83,12 @@ var _ = Describe("StrimziSchemaRegistry e2e operator leader failover scenario", 
 			g.Expect(oldLeader).NotTo(BeEmpty())
 		}, statusTimeout, time.Second).Should(Succeed())
 
-		leaderPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: oldLeader, Namespace: scenario.Namespace}}
+		// controller-runtime holder identities are "<pod-name>_<uuid>".
+		podName := oldLeader
+		if i := strings.Index(oldLeader, "_"); i > 0 {
+			podName = oldLeader[:i]
+		}
+		leaderPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: scenario.Namespace}}
 		Expect(k8sClient.Delete(ctx, leaderPod, client.GracePeriodSeconds(0))).To(Succeed())
 
 		By("waiting for the standby to acquire the lease")

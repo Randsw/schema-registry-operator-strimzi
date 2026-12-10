@@ -72,6 +72,7 @@ func (p *kcatPod) stop(ctx context.Context) {
 }
 
 func (p *kcatPod) verifySCRAM(ctx context.Context, bootstrap, username, password string, tlsTransport bool) (string, error) {
+	p.start(ctx)
 	protocol := "SASL_PLAINTEXT"
 	if tlsTransport {
 		protocol = "SASL_SSL"

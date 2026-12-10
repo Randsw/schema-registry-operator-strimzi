@@ -84,6 +84,16 @@ var _ = Describe("StrimziSchemaRegistry e2e continuous rotation traffic scenario
 				}
 				out, err := probe.curlInsecure(ctx, target)
 				ok := err == nil && strings.Contains(out, "[")
+				if !ok {
+					// Kubernetes Service endpoint and kube-proxy updates can
+					// trail a readiness transition by a few seconds. Retry
+					// briefly; a sustained gap is still a failure.
+					for i := 0; i < 10 && !ok; i++ {
+						time.Sleep(500 * time.Millisecond)
+						out, err = probe.curlInsecure(ctx, target)
+						ok = err == nil && strings.Contains(out, "[")
+					}
+				}
 				mu.Lock()
 				if ok {
 					baseline = true
