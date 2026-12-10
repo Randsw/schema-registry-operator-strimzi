@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -133,6 +134,6 @@ var _ = Describe("CR deletion without a finalizer (T-10)", func() {
 		Eventually(func() bool {
 			err := k8sClient.Get(ctx, registryKey, &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{})
 			return apierrors.IsNotFound(err)
-		}, 30, 1).Should(BeTrue(), "the CR must be removed without a live operator")
+		}, 30*time.Second, time.Second).Should(BeTrue(), "the CR must be removed without a live operator")
 	})
 })
