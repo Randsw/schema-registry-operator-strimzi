@@ -84,8 +84,21 @@ func (p *probePod) build() *corev1.Pod {
 // NetworkPolicy scenario assert the blocked probe while still inspecting its
 // output.
 func (p *probePod) curl(ctx context.Context, target string) (string, error) {
+	return p.execCurl(ctx, target, "-s")
+}
+
+// curlInsecure executes curl with TLS verification disabled. It is used for
+// continuous availability probes against a private-CA HTTPS endpoint where the
+// assertion is request success, not certificate identity.
+func (p *probePod) curlInsecure(ctx context.Context, target string) (string, error) {
+	return p.execCurl(ctx, target, "-sk")
+}
+
+func (p *probePod) execCurl(ctx context.Context, target string, flags ...string) (string, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
+	command := append([]string{"curl"}, flags...)
+	command = append(command, "-m", "10", target)
 
 	req := kubeClient.CoreV1().RESTClient().Post().
 		Resource("pods").
@@ -94,7 +107,7 @@ func (p *probePod) curl(ctx context.Context, target string) (string, error) {
 		SubResource("exec").
 		VersionedParams(&corev1.PodExecOptions{
 			Container: probeContainerName,
-			Command:   []string{"curl", "-s", "-m", "10", target},
+			Command:   command,
 			Stdout:    true,
 			Stderr:    true,
 		}, scheme.ParameterCodec)
