@@ -19,13 +19,13 @@ import (
 var _ = Describe("StrimziSchemaRegistry e2e genuine SCRAM credential rotation scenario", Ordered, Serial, func() {
 	var (
 		fixture *registryFixture
-		probe   *kcatPod
+		probe   *kafkaAuthProbe
 		ca      *clusterCA
 	)
 
 	BeforeAll(func() {
 		fixture = newRegistryFixture("scram-rotation")
-		probe = newKcatPod(scenario.Namespace, "scram-rotation-kcat")
+		probe = newKafkaAuthProbe(scenario.Namespace, "scram-rotation-auth")
 		var err error
 		ca, err = fetchClusterCA(context.Background())
 		Expect(err).NotTo(HaveOccurred())
@@ -63,7 +63,7 @@ var _ = Describe("StrimziSchemaRegistry e2e genuine SCRAM credential rotation sc
 
 		By("verifying the original credentials work")
 		Eventually(func() error {
-			_, err := probe.verifySCRAM(ctx, bootstrap, oldUsername, oldPassword, tlsTransport)
+			_, err := probe.verifySCRAM(ctx, bootstrap, oldUsername, oldPassword, fixture.Topic, tlsTransport)
 			return err
 		}, statusTimeout, 2*time.Second).Should(Succeed())
 
@@ -90,11 +90,11 @@ var _ = Describe("StrimziSchemaRegistry e2e genuine SCRAM credential rotation sc
 		newUsername, newPassword := scramCredentials(newSecret)
 		By("verifying the old credentials fail and the new credentials succeed")
 		Eventually(func(g Gomega) {
-			out, err := probe.verifySCRAM(ctx, bootstrap, oldUsername, oldPassword, tlsTransport)
+			out, err := probe.verifySCRAM(ctx, bootstrap, oldUsername, oldPassword, fixture.Topic, tlsTransport)
 			g.Expect(err).To(HaveOccurred(),
 				"old SCRAM credentials must be rejected after rotation; output: %s", out)
 
-			out, err = probe.verifySCRAM(ctx, bootstrap, newUsername, newPassword, tlsTransport)
+			out, err = probe.verifySCRAM(ctx, bootstrap, newUsername, newPassword, fixture.Topic, tlsTransport)
 			g.Expect(err).NotTo(HaveOccurred(),
 				"new SCRAM credentials must be accepted after rotation; output: %s", out)
 		}, statusTimeout, 2*time.Second).Should(Succeed())

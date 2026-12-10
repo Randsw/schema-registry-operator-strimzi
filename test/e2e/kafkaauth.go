@@ -20,50 +20,44 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const kcatImage = "edenhill/kcat:1.7.1"
+// kafkaAuthImage is the Strimzi Kafka image used by the e2e cluster; its
+// official Java clients verify SCRAM credentials without an extra kcat
+// dependency and with the same TLS/SASL stack Schema Registry uses.
+const kafkaAuthImage = "quay.io/strimzi/kafka:1.3.1-kafka-4.2.0"
 
-// kcatPod runs short-lived kcat pods that verify real Kafka SCRAM
-// credentials. A one-shot pod avoids depending on a shell/sleep binary or a
-// long-lived exec container inside the image.
-type kcatPod struct {
+// kafkaAuthProbe runs one-shot Kafka client pods that check SCRAM credentials.
+type kafkaAuthProbe struct {
 	namespace string
 	name      string
 	counter   int32
 }
 
-func newKcatPod(namespace, name string) *kcatPod {
-	return &kcatPod{namespace: namespace, name: name}
+func newKafkaAuthProbe(namespace, name string) *kafkaAuthProbe {
+	return &kafkaAuthProbe{namespace: namespace, name: name}
 }
 
-// verifySCRAM returns nil when kcat can list metadata with the credentials.
-func (p *kcatPod) verifySCRAM(ctx context.Context, bootstrap, username, password string, tlsTransport bool) (string, error) {
+// verifySCRAM returns nil when the topic can be described with the credentials.
+func (p *kafkaAuthProbe) verifySCRAM(ctx context.Context, bootstrap, username, password, topic string, tlsTransport bool) (string, error) {
+	name := p.name + "-" + strconv.Itoa(int(atomic.AddInt32(&p.counter, 1)))
 	protocol := "SASL_PLAINTEXT"
+	extra := ""
 	if tlsTransport {
 		protocol = "SASL_SSL"
+		extra = "ssl.truststore.type=PEM\nssl.truststore.location=/certs/ca.crt\n"
 	}
-	args := []string{
-		"-b", firstBootstrapAddress(bootstrap),
-		"-L",
-		"-X", "security.protocol=" + protocol,
-		"-X", "sasl.mechanism=SCRAM-SHA-512",
-		"-X", "sasl.username=" + username,
-		"-X", "sasl.password=" + password,
-	}
-	if tlsTransport {
-		args = append(args, "-X", "ssl.ca.location=/certs/ca.crt")
-	}
+	script := `printf 'security.protocol=%s\nsasl.mechanism=SCRAM-SHA-512\nsasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="%s" password="%s";\n%s' "$1" "$2" "$3" "$4" > /tmp/client.properties
+/opt/kafka/bin/kafka-topics.sh --bootstrap-server "$5" --describe --topic "$6" --command-config /tmp/client.properties`
 
-	name := p.name + "-" + strconv.Itoa(int(atomic.AddInt32(&p.counter, 1)))
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: p.namespace},
 		Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever,
 			Containers: []corev1.Container{{
-				Name:            "kcat",
-				Image:           kcatImage,
+				Name:            "check",
+				Image:           kafkaAuthImage,
 				ImagePullPolicy: corev1.PullIfNotPresent,
-				Command:         []string{"kcat"},
-				Args:            args,
+				Command:         []string{"sh", "-c", script},
+				Args:            []string{"sh", protocol, username, password, extra, firstBootstrapAddress(bootstrap), topic},
 				VolumeMounts: []corev1.VolumeMount{{
 					Name:      "ca",
 					MountPath: "/certs",
@@ -79,10 +73,10 @@ func (p *kcatPod) verifySCRAM(ctx context.Context, bootstrap, username, password
 		},
 	}
 	if err := k8sClient.Create(ctx, pod); err != nil {
-		return "", fmt.Errorf("failed to create kcat pod: %w", err)
+		return "", fmt.Errorf("failed to create Kafka auth pod: %w", err)
 	}
 	defer func() {
-		_ = k8sClient.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: p.namespace}}, clientGraceZero())
+		_ = k8sClient.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: p.namespace}}, graceZero())
 	}()
 
 	var logs string
@@ -96,25 +90,20 @@ func (p *kcatPod) verifySCRAM(ctx context.Context, bootstrap, username, password
 			runErr = nil
 		case corev1.PodFailed:
 			logs = p.logs(ctx, name)
-			runErr = fmt.Errorf("kcat authentication failed: %s", strings.TrimSpace(logs))
+			runErr = fmt.Errorf("Kafka authentication failed: %s", strings.TrimSpace(logs))
 		default:
-			g.Expect(false).To(BeTrue(), "kcat pod is still %s", current.Status.Phase)
+			g.Expect(false).To(BeTrue(), "Kafka auth pod is still %s", current.Status.Phase)
 		}
 	}, statusTimeout, time.Second).Should(Succeed())
 	return logs, runErr
 }
 
-func (p *kcatPod) logs(ctx context.Context, name string) string {
+func (p *kafkaAuthProbe) logs(ctx context.Context, name string) string {
 	data, err := kubeClient.CoreV1().Pods(p.namespace).GetLogs(name, &corev1.PodLogOptions{}).DoRaw(ctx)
 	if err != nil {
 		return ""
 	}
 	return string(data)
-}
-
-func firstBootstrapAddress(bootstrap string) string {
-	parts := strings.Split(bootstrap, ",")
-	return strings.TrimSpace(parts[0])
 }
 
 // scramCredentials extracts the username/password from the KafkaUser secret's
@@ -127,6 +116,11 @@ func scramCredentials(secret *corev1.Secret) (string, string) {
 		return match[1], match[2]
 	}
 	return secret.Name, strings.TrimSpace(string(secret.Data["password"]))
+}
+
+func firstBootstrapAddress(bootstrap string) string {
+	parts := strings.Split(bootstrap, ",")
+	return strings.TrimSpace(parts[0])
 }
 
 func kafkaBootstrapFor(ctx context.Context, listenerName string) string {
@@ -155,6 +149,6 @@ func kafkaBootstrapFor(ctx context.Context, listenerName string) string {
 	return bootstrap
 }
 
-func clientGraceZero() client.DeleteOption {
+func graceZero() client.DeleteOption {
 	return client.GracePeriodSeconds(0)
 }
