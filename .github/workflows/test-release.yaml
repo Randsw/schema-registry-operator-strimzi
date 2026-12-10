@@ -245,6 +245,65 @@ jobs:
             name: e2e-diagnostics-${{ matrix.scenario }}
             path: /tmp/e2e-diagnostics
             if-no-files-found: ignore
+    NamespaceScoped:
+      name: namespace-scoped e2e
+      needs:
+        - Lint
+        - Test
+        - e2e_gate
+      if: needs.e2e_gate.outputs.run == 'true'
+      runs-on: ubuntu-latest
+      timeout-minutes: 40
+      steps:
+        - name: Check out code into the Go module directory
+          uses: actions/checkout@v7
+          with:
+            fetch-depth: 1
+        - name: set up go ${{ env.GO_VERSION }}
+          uses: actions/setup-go@v7
+          with:
+            go-version: ${{ env.GO_VERSION }}
+        - name: Set up Helm
+          uses: azure/setup-helm@v5
+        - name: Create kind cluster
+          uses: helm/kind-action@v1.15.2
+          with:
+            cluster_name: e2e-namespace-scoped
+            config: test/e2e/kind-config.yaml
+        - name: Build operator image
+          run: docker build -t ssr-operator:e2e .
+        - name: Load operator image into kind
+          run: kind load docker-image ssr-operator:e2e --name e2e-namespace-scoped
+        - name: Deploy Kafka cluster for the plaintext scenario
+          run: ./test/e2e/scripts/setup-cluster.sh plaintext
+        - name: Install namespace-scoped ssr-operator
+          run: |
+            helm install --wait --timeout 10m --namespace kafka --create-namespace \
+              ssr-operator ./helm-chart/ssr-operator \
+              --set image.repository=ssr-operator \
+              --set image.tag=e2e \
+              --set image.pullPolicy=IfNotPresent \
+              --set rbac.namespaceScoped=true
+        - name: Run namespace-scoped e2e
+          env:
+            E2E_NAMESPACE_SCOPED: "true"
+            E2E_SECURITY_PROTOCOL: PLAINTEXT
+            E2E_LISTENER: plain
+          run: go test -tags=e2e ./test/e2e/... -v -ginkgo.v -ginkgo.focus "namespace-scoped installation" -timeout=30m
+        - name: Collect diagnostics
+          if: failure()
+          run: |
+            mkdir -p /tmp/ns-e2e-diagnostics
+            kubectl get strimzischemaregistries -A -o yaml > /tmp/ns-e2e-diagnostics/crs.yaml 2>&1 || true
+            kubectl get pods -n kafka -o wide > /tmp/ns-e2e-diagnostics/pods.txt 2>&1 || true
+            kubectl logs -n kafka deployment/ssr-operator --tail=300 > /tmp/ns-e2e-diagnostics/operator.log 2>&1 || true
+        - name: Upload diagnostics
+          if: failure()
+          uses: actions/upload-artifact@v7
+          with:
+            name: namespace-scoped-diagnostics
+            path: /tmp/ns-e2e-diagnostics
+            if-no-files-found: ignore
     Deploy:
       # The explicit if must allow a skipped E2E: on feature/fix branch
       # pushes E2E is intentionally skipped (e2e_gate), and without the
