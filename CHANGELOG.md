@@ -1,3 +1,9 @@
+## [1.21.3](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.21.2...1.21.3) (2026-12-10)
+
+### 🛠 Fixes
+
+* **phase-3:** HA safety, storage preflight, network and pod security ([#368](https://github.com/Randsw/schema-registry-operator-strimzi/issues/368)) ([54a95d5](https://github.com/Randsw/schema-registry-operator-strimzi/commit/54a95d58150aa26ca95531c423d876e9ce061d90))
+
 ## [1.21.2](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.21.1...1.21.2) (2026-12-10)
 
 ### 🛠 Fixes
