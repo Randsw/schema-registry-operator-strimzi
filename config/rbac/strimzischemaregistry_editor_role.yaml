@@ -1,4 +1,10 @@
-# permissions for end users to edit strimzischemaregistries.
+# Permissions for end users to edit strimzischemaregistries.
+#
+# WARNING: CR write access is workload-administrator access. spec.template is a
+# full PodTemplateSpec, so this role can select arbitrary images, service
+# accounts, hostPath/Secret volumes and security contexts that the operator
+# creates with its own privileges. Grant it only to users allowed to create
+# workloads in the namespace.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

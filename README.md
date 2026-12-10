@@ -188,6 +188,19 @@ spec:
 
 Schema Registry can be accessed using service in namespace where StrimziSchemaRegistry deployed. The name of the service matches the name of the CR.
 
+### CR editor privilege boundary
+
+> **`StrimziSchemaRegistry` write access is workload-administrator access.**
+> `spec.template` is a full PodTemplateSpec: an editor can choose arbitrary
+> images, containers, service accounts, hostPath/Secret volumes and security
+> contexts, which the operator creates with its own privileges (H-5). Do not
+> grant the `strimzischemaregistry-editor-role` (or equivalent CR write access)
+> to tenants who are not allowed to create workloads in that namespace. For a
+> weaker tenant boundary, use a separate namespace per tenant and restrict who
+> may edit the CR; admission policies that reject privileged pods, hostPath,
+> arbitrary service accounts and unexpected Secret mounts are strongly
+> recommended. A future restricted template mode is tracked separately.
+
 ## 6. StrimziSchemaRegistry configuration properties
 
 These configurations can be set as fields of the StrimziSchemaRegistry's spec field:
@@ -427,10 +440,13 @@ spec:
 
 - `networkpolicy.enabled` (default `false`) creates a `NetworkPolicy` for the Schema Registry pods.
   When enabled, the policy allows ingress on the Schema Registry listener port from within the namespace
-  and egress to the Kafka bootstrap service (plus DNS resolution via kube-dns). Enable it to restrict pod
-  traffic in namespaces that enforce a default-deny policy. The DNS egress rule targets the standard
-  kube-dns pods (`k8s-app=kube-dns`) in the `kube-system` namespace; clusters running a custom DNS service
-  (different namespace or pod labels) need the policy adjusted manually.
+  and egress to the Kafka bootstrap service (plus DNS resolution via kube-dns). It supports every port
+  published in the selected listener's bootstrap address list. NetworkPolicy is supported with **internal**
+  Kafka listeners only; external listeners (NodePort/LoadBalancer/Route/Ingress) are rejected while the
+  policy is enabled because their peer set cannot be expressed safely. Enable it to restrict pod traffic
+  in namespaces that enforce a default-deny policy. The DNS egress rule targets the standard kube-dns pods
+  (`k8s-app=kube-dns`) in the `kube-system` namespace; clusters running a custom DNS service (different
+  namespace or pod labels) need the policy adjusted manually.
 - `networkpolicy.allowcrossnamespaceingress` (default `false`) allows ingress to the Schema Registry from
   all namespaces instead of only the namespace of the `StrimziSchemaRegistry` resource. Only meaningful
   when `networkpolicy.enabled` is `true`.
@@ -442,6 +458,19 @@ spec:
       enabled: true
       allowcrossnamespaceingress: true
   ```
+
+- Managed Schema Registry pods receive secure defaults when the template leaves
+  them unset: `runAsNonRoot: true`, seccomp `RuntimeDefault`, no privilege
+  escalation, all Linux capabilities dropped and `fsGroup: 1000`; operator
+  Secret volumes use mode `0440`. User-provided security settings win. Images
+  that require a different UID/GID must set the pod security context
+  explicitly.
+- When the storage topic is managed by a Strimzi `KafkaTopic` CR with the same
+  name, the operator validates `partitions: 1`, `cleanup.policy: compact`, the
+  replication factor and `min.insync.replicas` before rendering the
+  Deployment. Topics without a `KafkaTopic` CR are treated as externally
+  managed: the operator never creates or deletes them, and their settings must
+  be verified by the cluster administrator.
 
 ### CR status
 
@@ -580,49 +609,18 @@ spec:
   the next spec change (the CR is the source of truth). While `replicas` is
   unset, manual scaling is preserved (see [Behavior changes](#behavior-changes)).
 
-:warning: **Multi-replica is supported with `securehttp: false`.** With
-`securehttp: true` the inter-instance protocol is `https`, and the
-operator-managed REST TLS certificate SANs are DNS-only (the Service DNS
-name) while each replica advertises its pod IP as `host.name` — inter-instance
-HTTPS forwarding between replicas fails TLS verification. Combining
-`spec.replicas > 1` with `securehttp: true` and no `spec.tlssecretname` is
-therefore **rejected by the operator**: reconciliation is skipped with
-`Ready=False` (reason `ReplicasRequireUserTLSSecret`, `status.status:
-InvalidSpec`) and a Warning event, and no Deployment is created. To run
-multiple replicas over HTTPS, provide `spec.tlssecretname` with a
-certificate whose SANs cover the replica addresses (for example the pod
-IPs or a per-replica DNS identity).
-
-**Inter-instance HTTPS truststore and endpoint identification.** With
-`replicas > 1` and `securehttp: true`, replicas forward requests to each other
-over HTTPS (`inter.instance.protocol: https`) using each pod's IP as
-`host.name`. The operator renders the REST API keystore but no REST API
-truststore: `SCHEMA_REGISTRY_SSL_TRUSTSTORE_*` is only rendered when
-`clientauth` is enabled (reusing the cluster-CA truststore). When the REST API
-certificate is signed by a private CA, a replica cannot verify another
-replica's certificate unless truststore material is configured:
-
-- `ssl.truststore.*` keys (`ssl.truststore.location`, `ssl.truststore.password`,
-  …) are operator-reserved and cannot be supplied through `spec.configuration`
-  (they are ignored, with a `ConfigKeyOverridden` event). To configure the REST
-  API truststore, inject the `SCHEMA_REGISTRY_SSL_TRUSTSTORE_LOCATION` and
-  `SCHEMA_REGISTRY_SSL_TRUSTSTORE_PASSWORD` environment variables (and mount
-  the truststore file) through `spec.template`: user template env vars are
-  appended as long as the operator does not render the same name (it does when
-  `clientauth` is enabled).
-- `ssl.endpoint.identification.algorithm` (settable through
-  `spec.configuration`) defaults to `HTTPS`, which verifies the contacted
-  address against the certificate SANs. That works when clients reach the
-  service by a DNS name covered by the SANs (for example the managed Service
-  DNS name), but inter-instance forwarding always contacts pod IPs, which are
-  ephemeral and cannot be pre-provisioned into a static secret's SANs.
-  Depending on how clients reach the service it may therefore need to be set
-  to the empty string (`ssl.endpoint.identification.algorithm: ""`) to disable
-  endpoint identification, unless the certificate covers the addresses the
-  clients use.
-
-External REST clients connecting over HTTPS need the same truststore material
-on their side.
+:warning: **Multi-replica HTTPS is temporarily rejected.** Multi-replica with
+`securehttp: false` remains supported. With `securehttp: true`, replicas
+currently advertise ephemeral pod IPs while forwarding requests over HTTPS;
+a secure, self-contained peer identity and trust model (stable per-pod
+identities and correctly provisioned certificates/truststores) is not
+implemented yet. Combining `spec.replicas > 1` with `securehttp: true` is
+therefore rejected by admission (and re-checked by the operator with
+`Ready=False`, reason `ReplicasRequireUserTLSSecret`, `status.status:
+InvalidSpec`, plus a Warning event): no Deployment is created. Set
+`replicas` to 1 or `securehttp` to `false` until a later release reintroduces
+HTTPS HA with forced-follower and failover coverage. The previous manual
+truststore/endpoint-identification workaround is no longer accepted.
 
 ### Arbitrary Schema Registry configuration
 
