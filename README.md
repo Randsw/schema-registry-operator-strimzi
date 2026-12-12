@@ -875,6 +875,31 @@ a recovering cluster. Use an external synthetic check against
 `GET /subjects` (or a client-level health check) when you need
 store-verified readiness.
 
+**Optional REST-based serving check.** Starting the operator with
+`--enable-schema-registry-rest` (Helm: `restChecks.enabled=true`) makes the
+reconciler query the registry after the Deployment is ready:
+
+- `GET /mode` drives a `Serving` condition on the CR. `Serving=True` means the
+  JVM answered `READWRITE`, so "functionally serving" is observable separately
+  from the replica-count-based `Ready` condition.
+- `GET /config` + `PUT /config` converge the live compatibility level. The
+  `SCHEMA_REGISTRY_SCHEMA_COMPATIBILITY_LEVEL` env var remains the startup
+  default.
+
+The check is best-effort: an unreachable registry sets `Serving=False` with the
+error, never fails reconciliation, and never changes `Ready`. It is skipped
+when REST mutual TLS is enabled (the operator does not hold a client
+certificate) or when the serving certificate cannot be verified against the
+cluster CA / the cert-manager secret's `ca.crt`. The kubelet probes remain
+TCP/HTTP and their limitation above still applies.
+
+**Metrics TLS.** The metrics server defaults to an in-memory self-signed
+certificate. This is an accepted trade-off because `--metrics-secure=true`
+(default) also enforces authn/authz via the API server. Set
+`--metrics-cert-dir` (plus `--metrics-cert-name`/`--metrics-key-name`) to
+serve a CA-issued certificate instead; the chart does not mount one by
+default.
+
 ## 7. End-to-end tests
 
 The operator has end-to-end tests that run in GitHub Actions on kind clusters

@@ -77,6 +77,15 @@ podSecurityContext:
 service:
   type: ClusterIP
 
+# Live REST checks (optional). When enabled, the operator queries the Schema
+# Registry REST API after the Deployment is ready, adds a Serving condition
+# (True only for mode READWRITE) and converges the live compatibility level
+# with PUT /config. It skips the check when REST mutual TLS is enabled (the
+# operator does not hold a client certificate) or when the serving
+# certificate cannot be verified.
+restChecks:
+  enabled: false
+
 # Metrics endpoint configuration for the operator itself.
 metrics:
   # When enabled, a Service exposing the operator metrics endpoint is created.
