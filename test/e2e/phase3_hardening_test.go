@@ -124,6 +124,7 @@ var _ = Describe("StrimziSchemaRegistry e2e storage topic repair", Ordered, Seri
 		topic.SetGroupVersionKind(kafkaTopicGVK)
 		topic.SetName(fixture.Topic)
 		topic.SetNamespace(scenario.Namespace)
+		topic.SetLabels(map[string]string{"strimzi.io/cluster": scenario.ClusterName})
 		topic.Object["spec"] = map[string]interface{}{
 			"partitions": int64(1),
 			"replicas":   int64(1),
@@ -232,9 +233,13 @@ var _ = Describe("StrimziSchemaRegistry e2e Helm upgrade with live CRs", Ordered
 				Name: "ssr-operator", Namespace: scenario.Namespace,
 			}, dep)).To(Succeed())
 			g.Expect(dep.Spec.Template.Annotations).To(HaveKeyWithValue("e2eUpgrade", marker))
+			desired := int32(1)
+			if dep.Spec.Replicas != nil {
+				desired = *dep.Spec.Replicas
+			}
 			g.Expect(dep.Status.ObservedGeneration).To(BeNumerically(">=", dep.Generation))
-			g.Expect(dep.Status.UpdatedReplicas).To(Equal(*dep.Spec.Replicas))
-			g.Expect(dep.Status.AvailableReplicas).To(Equal(*dep.Spec.Replicas))
+			g.Expect(dep.Status.UpdatedReplicas).To(Equal(desired))
+			g.Expect(dep.Status.AvailableReplicas).To(Equal(desired))
 		}, statusTimeout, 2*time.Second).Should(Succeed())
 
 		By("asserting the CR stayed Ready and still serves through the upgrade")
