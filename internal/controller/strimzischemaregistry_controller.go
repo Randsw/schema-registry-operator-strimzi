@@ -40,6 +40,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -199,6 +200,26 @@ func clientAuthValidationError(instance *strimziregistryoperatorv1beta1.StrimziS
 	return ""
 }
 
+// certificateValidationError is the controller-side defense-in-depth check for
+// the spec.certificate block: the CEL rules already reject the combinations at
+// admission time, but CRDs served without those rules must not reach rendering.
+func certificateValidationError(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
+	if instance.Spec.Certificate == nil {
+		return ""
+	}
+	if instance.Spec.TLSSecretName != "" {
+		return "spec.certificate and spec.tlssecretname are mutually exclusive: choose operator-managed cert-manager issuance or a user-provided TLS secret"
+	}
+	if !instance.Spec.SecureHTTP {
+		return "spec.certificate requires spec.securehttp: cert-manager issues the REST API serving certificate"
+	}
+	if len(derivedJKSSecretNameFor(instance, certManagerTLSSecretName(instance))) > 253 {
+		return fmt.Sprintf("cert-manager secret %q would be converted into a derived JKS secret whose name exceeds the Kubernetes 253-character object-name limit; choose a shorter CR name",
+			certManagerTLSSecretName(instance))
+	}
+	return ""
+}
+
 // httpsMultiReplicaValidationError returns a non-empty message describing why
 // multi-replica HTTPS is currently unsupported, or an empty string when it is
 // valid. Legacy multi-replica HTTPS advertised ephemeral pod IPs and relied on
@@ -323,6 +344,7 @@ func preBuiltKeystoreMaterialError(secretName string, secret *v1.Secret, keystor
 // +kubebuilder:rbac:groups=kafka.strimzi.io,resources=kafkas,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kafka.strimzi.io,resources=kafkausers,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kafka.strimzi.io,resources=kafkatopics,verbs=get;list;watch
+// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -399,6 +421,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	}{
 		{reason: "InvalidName", message: nameValidationError(instance)},
 		{reason: "InvalidConfiguration", message: configurationValidationError(instance)},
+		{reason: "InvalidCertificateConfiguration", message: certificateValidationError(instance)},
 	} {
 		if validation.message == "" {
 			continue
@@ -514,6 +537,38 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 				"reconciliation is skipped until the invalid spec.service.nodeport/spec.service.type combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled")
 		}
 		return ctrl.Result{}, nil
+	}
+
+	// cert-manager integration: reconcile the operator-managed Certificate and
+	// gate the Deployment on its Ready condition, then synthesize the issued
+	// secret as the effective spec.tlssecretname so the existing PEM→JKS
+	// pipeline, validation and rotation code paths apply unchanged (P4.2-P4.4).
+	if instance.Spec.Certificate != nil {
+		ready, certErr := r.reconcileCertificate(ctx, instance, logger)
+		if certErr != nil {
+			if isCertManagerUnavailable(certErr) {
+				logger.Info("cert-manager is not available; skipping reconciliation", "Reason", certErr)
+				r.setCertificateGatingStatus(ctx, instance, origStatus, logger, false,
+					"CertManagerUnavailable", certErr.Error())
+				return ctrl.Result{RequeueAfter: 5 * time.Minute}, nil
+			}
+			logger.Error(certErr, "Failed to reconcile the cert-manager Certificate")
+			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+			r.setReconcileErrorStatus(ctx, instance, origStatus, logger, certErr)
+			return ctrl.Result{}, certErr
+		}
+		if !ready {
+			r.setCertificateGatingStatus(ctx, instance, origStatus, logger, false,
+				"CertificateNotReady", fmt.Sprintf("cert-manager Certificate %s/%s is not Ready yet; waiting for issuance", instance.Namespace, certManagerCertificateName(instance)))
+			// The Certificate watch re-triggers reconciliation when issuance
+			// completes, so no requeue is needed (mirrors M-2).
+			return ctrl.Result{}, nil
+		}
+		r.setCertificateGatingStatus(ctx, instance, origStatus, logger, true,
+			"Ready", "cert-manager Certificate is Ready")
+		// Use the issued secret through the existing user-TLS machinery.
+		instance = instance.DeepCopy()
+		instance.Spec.TLSSecretName = certManagerTLSSecretName(instance)
 	}
 
 	// Validate the user-provided REST API TLS secret before building or
@@ -748,14 +803,11 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	} else {
 		instance.Status.Status = "NotReady"
 	}
-	if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-		err = r.Status().Update(ctx, instance)
-		if err != nil {
-			logger.Error(err, "Failed to update CR Status")
-			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-			r.setReconcileErrorStatus(ctx, instance, origStatus, logger, err)
-			return ctrl.Result{}, err
-		}
+	if err = r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
+		logger.Error(err, "Failed to update CR Status")
+		monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+		r.setReconcileErrorStatus(ctx, instance, origStatus, logger, err)
+		return ctrl.Result{}, err
 	}
 	// Creating service for deployment
 	foundSvc := &v1.Service{}
@@ -928,6 +980,57 @@ func shouldRunOrphanedSecretGC(instance *strimziregistryoperatorv1beta1.StrimziS
 		return ready.ObservedGeneration < instance.Generation
 	}
 	return true
+}
+
+// setCertificateGatingStatus records the CertificateReady condition and, when
+// the Certificate is not usable, also gates Ready. Status is written with a
+// merge patch (P4.6/L-7) so the two condition types cannot clobber each other.
+func (r *StrimziSchemaRegistryReconciler) setCertificateGatingStatus(ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
+	logger logr.Logger, ready bool, reason, message string) {
+	conditionStatus := metav1.ConditionFalse
+	if ready {
+		conditionStatus = metav1.ConditionTrue
+	}
+	changed := meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+		Type:               "CertificateReady",
+		Status:             conditionStatus,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: instance.Generation,
+	})
+	if !ready {
+		changed = meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+			Type:               "Ready",
+			Status:             metav1.ConditionFalse,
+			Reason:             reason,
+			Message:            message,
+			ObservedGeneration: instance.Generation,
+		}) || changed
+		instance.Status.Status = "NotReady"
+	}
+	if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
+		logger.Error(err, "Failed to update CR status with the cert-manager state")
+	}
+	if changed && !ready && r.Recorder != nil {
+		r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, reason, "Certificate", "%s", message)
+	}
+}
+
+// patchStatusIfChanged writes the status with a JSON merge patch when it
+// differs from the snapshot. Merge patches do not require the stale
+// resourceVersion and cannot clobber concurrently added condition types the
+// way a full Status().Update does (L-7).
+func (r *StrimziSchemaRegistryReconciler) patchStatusIfChanged(ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus) error {
+	if equality.Semantic.DeepEqual(origStatus, &instance.Status) {
+		return nil
+	}
+	base := instance.DeepCopy()
+	base.Status = *origStatus.DeepCopy()
+	return r.Status().Patch(ctx, instance, client.MergeFrom(base))
 }
 
 // setProgressingStatus records Ready=False/Progressing on an early return that
@@ -1846,7 +1949,8 @@ func (r *StrimziSchemaRegistryReconciler) SetupWithManager(mgr ctrl.Manager) err
 		}); err != nil {
 		return fmt.Errorf("failed to index StrimziSchemaRegistry by %s: %w", tlsSecretNameFieldIndex, err)
 	}
-	return ctrl.NewControllerManagedBy(mgr).
+
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}).
 		Watches(
 			&v1.Secret{},
@@ -1866,7 +1970,20 @@ func (r *StrimziSchemaRegistryReconciler) SetupWithManager(mgr ctrl.Manager) err
 		Watches(
 			&kafka.KafkaTopic{},
 			handler.EnqueueRequestsFromMapFunc(r.mapKafkaTopicToRequests),
-		).
+		)
+
+	// Watch cert-manager Certificates only when the CRD is served: an informer
+	// for a missing kind would prevent the controller from starting on clusters
+	// without cert-manager. A cluster that installs cert-manager later picks the
+	// watch up on the next operator restart; until then the reconciliation path
+	// still reports CertManagerUnavailable.
+	if certManagerAPIAvailable(mgr) {
+		cert := &unstructured.Unstructured{}
+		cert.SetGroupVersionKind(certManagerCertificateGVK)
+		b = b.Watches(cert, handler.EnqueueRequestsFromMapFunc(r.certManagerWatchMapper()))
+	}
+
+	return b.
 		Owns(&apps.Deployment{}).
 		Owns(&v1.Service{}).
 		Owns(&networkingv1.NetworkPolicy{}).

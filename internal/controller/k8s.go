@@ -1408,7 +1408,21 @@ func isStaleDerivedJKSSecret(instance *strimziregistryoperatorv1beta1.StrimziSch
 	if middle == "" {
 		return false
 	}
-	return middle != instance.Spec.TLSSecretName
+	// The cert-manager path synthesizes <name>-cm-tls as the effective TLS
+	// secret later in reconciliation, but GC runs before that; compare
+	// against the effective name so switching away from cert-manager cleans
+	// up the old derived secret too.
+	return middle != effectiveTLSSecretName(instance)
+}
+
+// effectiveTLSSecretName returns the TLS secret the Deployment consumes for
+// the REST API: the cert-manager secret when spec.certificate is set, the
+// user-provided secret, or empty for the operator-managed <name>-tls path.
+func effectiveTLSSecretName(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
+	if instance.Spec.Certificate != nil {
+		return certManagerTLSSecretName(instance)
+	}
+	return instance.Spec.TLSSecretName
 }
 
 // createMTLSSecret creates or returns an up-to-date JKS secret containing both

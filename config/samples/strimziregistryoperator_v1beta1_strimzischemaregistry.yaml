@@ -89,3 +89,32 @@ spec:
           image: confluentinc/cp-schema-registry:8.4.1
           imagePullPolicy: IfNotPresent
       restartPolicy: Always
+---
+# cert-manager: the operator manages the REST API Certificate. Requires
+# cert-manager and an Issuer/ClusterIssuer; mutually exclusive with tlssecretname.
+apiVersion: strimziregistryoperator.randsw.code/v1beta1
+kind: StrimziSchemaRegistry
+metadata:
+  labels:
+    app.kubernetes.io/name: operator-schema
+    app.kubernetes.io/managed-by: kustomize
+    strimzi.io/cluster: kafka-cluster
+  name: strimzischemaregistry-sample-cert-manager
+spec:
+  listener: "tls"
+  securityprotocol: "SSL"
+  compatibilitylevel: "forward"
+  securehttp: true
+  certificate:
+    issuerRef:
+      name: my-ca-issuer
+      kind: ClusterIssuer
+    duration: 2160h
+    renewBefore: 720h
+  template:
+    spec:
+      containers:
+        - name: confluent-sr
+          image: confluentinc/cp-schema-registry:8.4.1
+          imagePullPolicy: IfNotPresent
+      restartPolicy: Always

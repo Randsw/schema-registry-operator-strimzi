@@ -78,7 +78,25 @@ func isPEMTLSSecret(secret *v1.Secret) bool {
 // owning registry is deleted, breaking every other registry still mounting
 // it.
 func derivedJKSSecretName(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
-	return instance.Name + "-" + instance.Spec.TLSSecretName + jksSecretSuffix
+	return derivedJKSSecretNameFor(instance, instance.Spec.TLSSecretName)
+}
+
+// derivedJKSSecretNameFor returns the per-registry derived JKS secret name for
+// an arbitrary TLS secret name. The cert-manager path uses it before the
+// effective spec.tlssecretname is synthesized, so validation can reject an
+// over-long name.
+func derivedJKSSecretNameFor(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry, tlsSecretName string) string {
+	return instance.Name + "-" + tlsSecretName + jksSecretSuffix
+}
+
+// certManagerTLSSecretSuffix is appended to the CR name to form the secret
+// cert-manager writes for an operator-managed Certificate.
+const certManagerTLSSecretSuffix = "-cm-tls"
+
+// certManagerSecretName returns the secret cert-manager issues for this CR's
+// operator-managed Certificate.
+func certManagerTLSSecretName(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
+	return instance.Name + certManagerTLSSecretSuffix
 }
 
 // derivedSecretNameValid returns a non-empty message when the per-registry
