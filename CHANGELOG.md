@@ -1,3 +1,9 @@
+## [1.23.0](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.22.0...1.23.0) (2026-12-12)
+
+### 🚀 Features
+
+* phase 5 — functional readiness roadmap ([#376](https://github.com/Randsw/schema-registry-operator-strimzi/issues/376)) ([c2cd912](https://github.com/Randsw/schema-registry-operator-strimzi/commit/c2cd91254bc9320536848c290cf882165ac70e9a))
+
 ## [1.22.0](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.21.6...1.22.0) (2026-12-12)
 
 ### 🧪 Tests
