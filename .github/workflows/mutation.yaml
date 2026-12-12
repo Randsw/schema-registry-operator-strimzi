@@ -1,0 +1,34 @@
+name: Mutation Tests
+# Nightly mutation testing on the reconciliation core (audit Phase 3 P3.4).
+# Line coverage can hide weak assertions; gremlins mutates the code and fails
+# when too few mutants are killed. The job is intentionally outside the PR
+# gate: a full run executes the envtest-backed controller suite once per
+# mutant and takes far longer than a pull-request check should.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: 1.27.0
+
+jobs:
+  mutation:
+    name: Gremlins (internal/controller)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Check out code into the Go module directory
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - name: set up go ${{ env.GO_VERSION }}
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+        id: go
+      - name: Run mutation tests
+        run: make test-mutation
