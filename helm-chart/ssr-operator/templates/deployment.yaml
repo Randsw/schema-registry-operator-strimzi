@@ -38,6 +38,7 @@ spec:
             - --health-probe-bind-address=:8081
             - --metrics-bind-address=0.0.0.0:{{ .Values.metrics.port }}
             - --metrics-secure={{ .Values.metrics.secure }}
+            - --enable-schema-registry-rest={{ .Values.restChecks.enabled }}
             - --leader-elect
           {{- if .Values.rbac.namespaceScoped }}
           # Namespace-scoped mode (rbac.namespaceScoped=true): the operator

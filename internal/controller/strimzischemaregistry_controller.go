@@ -62,6 +62,12 @@ type StrimziSchemaRegistryReconciler struct {
 	Scheme   *runtime.Scheme
 	Recorder recorder.EventRecorder
 
+	// SchemaRegistryClient enables live REST checks (the Serving condition and
+	// live compatibility convergence). A nil value disables the feature, which
+	// keeps the operator working without REST access and preserves the
+	// pre-existing behavior for existing installs (H-1).
+	SchemaRegistryClient SchemaRegistryClient
+
 	// KafkaWatchMapper overrides the Kafka watch mapper installed by
 	// SetupWithManager (P3.7). A nil value selects the production
 	// mapKafkaToRequests (C-1). It is a constructor argument of the watch
@@ -800,8 +806,18 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	meta.SetStatusCondition(&instance.Status.Conditions, condition)
 	if condition.Status == metav1.ConditionTrue {
 		instance.Status.Status = "Ok"
+		r.reconcileFunctionalState(ctx, instance, logger)
 	} else {
 		instance.Status.Status = "NotReady"
+		if r.SchemaRegistryClient != nil {
+			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+				Type:               "Serving",
+				Status:             metav1.ConditionFalse,
+				Reason:             "NotReady",
+				Message:            "Schema Registry Deployment is not ready; REST serving not checked",
+				ObservedGeneration: instance.Generation,
+			})
+		}
 	}
 	if err = r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
 		logger.Error(err, "Failed to update CR Status")
