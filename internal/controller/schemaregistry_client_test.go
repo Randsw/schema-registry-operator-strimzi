@@ -1,0 +1,264 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/go-logr/logr"
+	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/randsw/schema-registry-operator-strimzi/internal/testutil"
+)
+
+type fakeSchemaRegistryClient struct {
+	mode      string
+	modeErr   error
+	config    string
+	putLevels []string
+	putErr    error
+}
+
+func (f *fakeSchemaRegistryClient) GetMode(context.Context, string, *tls.Config) (string, error) {
+	return f.mode, f.modeErr
+}
+
+func (f *fakeSchemaRegistryClient) GetConfig(context.Context, string, *tls.Config) (string, error) {
+	return f.config, nil
+}
+
+func (f *fakeSchemaRegistryClient) PutConfig(_ context.Context, _ string, level string, _ *tls.Config) error {
+	f.putLevels = append(f.putLevels, level)
+	return f.putErr
+}
+
+func TestSchemaRegistryBaseURL(t *testing.T) {
+	inst := newTestInstance()
+	inst.Spec.SecureHTTP = false
+	if got := schemaRegistryBaseURL(inst); got != "http://test-sr.default.svc:80" {
+		t.Errorf("unexpected plain URL %q", got)
+	}
+	inst.Spec.SecureHTTP = true
+	if got := schemaRegistryBaseURL(inst); got != "https://test-sr.default.svc:443" {
+		t.Errorf("unexpected secure URL %q", got)
+	}
+	port := int32(9443)
+	inst.Spec.Service = &strimziregistryoperatorv1beta1.Service{Port: &port}
+	if got := schemaRegistryBaseURL(inst); got != "https://test-sr.default.svc:9443" {
+		t.Errorf("unexpected overridden-port URL %q", got)
+	}
+}
+
+func TestReconcileFunctionalState(t *testing.T) {
+	tests := []struct {
+		name       string
+		client     *fakeSchemaRegistryClient
+		wantReady  metav1.ConditionStatus
+		wantReason string
+		wantPut    []string
+	}{
+		{
+			name:       "READWRITE with matching config",
+			client:     &fakeSchemaRegistryClient{mode: "READWRITE", config: "FORWARD"},
+			wantReady:  metav1.ConditionTrue,
+			wantReason: "Serving",
+		},
+		{
+			name:       "READWRITE converges drifted config",
+			client:     &fakeSchemaRegistryClient{mode: "READWRITE", config: "BACKWARD"},
+			wantReady:  metav1.ConditionTrue,
+			wantReason: "Serving",
+			wantPut:    []string{"forward"},
+		},
+		{
+			name:       "READONLY is not serving",
+			client:     &fakeSchemaRegistryClient{mode: "READONLY"},
+			wantReady:  metav1.ConditionFalse,
+			wantReason: "NotServing",
+		},
+		{
+			name:       "unreachable registry",
+			client:     &fakeSchemaRegistryClient{modeErr: errors.New("connection refused")},
+			wantReady:  metav1.ConditionFalse,
+			wantReason: "ServingCheckFailed",
+		},
+		{
+			name:       "PUT failure does not change Serving",
+			client:     &fakeSchemaRegistryClient{mode: "READWRITE", config: "BACKWARD", putErr: errors.New("boom")},
+			wantReady:  metav1.ConditionTrue,
+			wantReason: "Serving",
+			wantPut:    []string{"forward"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			inst := newTestInstance()
+			inst.Spec.SecureHTTP = false
+			inst.Spec.CompatibilityLevel = "forward"
+			r := &StrimziSchemaRegistryReconciler{SchemaRegistryClient: tc.client}
+			r.reconcileFunctionalState(context.Background(), inst, logr.Logger{})
+
+			condition := meta.FindStatusCondition(inst.Status.Conditions, "Serving")
+			if condition == nil {
+				t.Fatal("expected a Serving condition")
+			}
+			if condition.Status != tc.wantReady || condition.Reason != tc.wantReason {
+				t.Errorf("expected Serving=%s/%s, got %s/%s (%s)",
+					tc.wantReady, tc.wantReason, condition.Status, condition.Reason, condition.Message)
+			}
+			if len(tc.client.putLevels) != len(tc.wantPut) {
+				t.Fatalf("expected PutConfig calls %v, got %v", tc.wantPut, tc.client.putLevels)
+			}
+			for i, want := range tc.wantPut {
+				if tc.client.putLevels[i] != want {
+					t.Errorf("expected PUT level %q, got %q", want, tc.client.putLevels[i])
+				}
+			}
+		})
+	}
+}
+
+func TestHTTPSchemaRegistryClient(t *testing.T) {
+	var gotPut string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/mode":
+			_ = json.NewEncoder(w).Encode(map[string]string{"mode": "READWRITE"})
+		case "/config":
+			if req.Method == http.MethodPut {
+				var body map[string]string
+				_ = json.NewDecoder(req.Body).Decode(&body)
+				gotPut = body["compatibility"]
+				_ = json.NewEncoder(w).Encode(map[string]string{"compatibility": gotPut})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"compatibilityLevel": "FULL"})
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer server.Close()
+
+	client := NewHTTPSchemaRegistryClient()
+	ctx := context.Background()
+	if mode, err := client.GetMode(ctx, server.URL, nil); err != nil || mode != "READWRITE" {
+		t.Fatalf("GetMode = %q, %v", mode, err)
+	}
+	if level, err := client.GetConfig(ctx, server.URL, nil); err != nil || level != "FULL" {
+		t.Fatalf("GetConfig = %q, %v", level, err)
+	}
+	if err := client.PutConfig(ctx, server.URL, "full", nil); err != nil {
+		t.Fatalf("PutConfig failed: %v", err)
+	}
+	if gotPut != "full" {
+		t.Errorf("expected the PUT body compatibility=full, got %q", gotPut)
+	}
+}
+
+func TestSchemaRegistryTLSConfig(t *testing.T) {
+	scheme := newErrorPathScheme()
+	ca, err := testutil.GenerateTestCA()
+	if err != nil {
+		t.Fatalf("failed to generate a CA: %v", err)
+	}
+	inst := newTestInstance()
+	inst.Spec.SecureHTTP = true
+	inst.Spec.TLSSecretName = ""
+	inst.Labels = map[string]string{strimziClusterLabel: "kafka-cluster"}
+
+	clusterCA := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "kafka-cluster" + clusterCASuffix, Namespace: inst.Namespace},
+		Data:       map[string][]byte{"ca.crt": []byte(ca.CACertPEM)},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(clusterCA).Build()
+	r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
+	conf, ok := r.schemaRegistryTLSConfig(context.Background(), inst, logr.Logger{})
+	if !ok || conf == nil || conf.RootCAs == nil {
+		t.Fatalf("expected a verifying TLS config from the cluster CA, got ok=%v conf=%+v", ok, conf)
+	}
+	if conf.ServerName != "test-sr.default.svc" {
+		t.Errorf("unexpected ServerName %q", conf.ServerName)
+	}
+
+	// The cert-manager/user secret's ca.crt takes precedence.
+	userSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "user-tls", Namespace: inst.Namespace},
+		Data:       map[string][]byte{"ca.crt": []byte(ca.CACertPEM)},
+	}
+	inst.Spec.TLSSecretName = "user-tls"
+	c2 := fake.NewClientBuilder().WithScheme(scheme).WithObjects(userSecret).Build()
+	r2 := &StrimziSchemaRegistryReconciler{Client: c2, Scheme: scheme}
+	if _, ok := r2.schemaRegistryTLSConfig(context.Background(), inst, logr.Logger{}); !ok {
+		t.Error("expected the user secret's ca.crt to be used")
+	}
+
+	// REST mutual TLS needs a client certificate the operator does not hold.
+	inst.Spec.ClientAuth = true
+	if _, ok := r2.schemaRegistryTLSConfig(context.Background(), inst, logr.Logger{}); ok {
+		t.Error("expected the clientauth path to skip the REST check")
+	}
+	inst.Spec.ClientAuth = false
+
+	// Plain HTTP needs no TLS config.
+	inst.Spec.SecureHTTP = false
+	if conf, ok := r2.schemaRegistryTLSConfig(context.Background(), inst, logr.Logger{}); !ok || conf != nil {
+		t.Errorf("expected no TLS config for plain HTTP, got ok=%v conf=%+v", ok, conf)
+	}
+
+	// No CA material means the check cannot be verified.
+	inst.Spec.SecureHTTP = true
+	inst.Spec.TLSSecretName = ""
+	empty := fake.NewClientBuilder().WithScheme(scheme).Build()
+	r3 := &StrimziSchemaRegistryReconciler{Client: empty, Scheme: scheme}
+	if _, ok := r3.schemaRegistryTLSConfig(context.Background(), inst, logr.Logger{}); ok {
+		t.Error("expected the check to be skipped without CA material")
+	}
+}
+
+func TestHTTPSchemaRegistryClientErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/mode" {
+			_, _ = w.Write([]byte("not-json"))
+			return
+		}
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	client := NewHTTPSchemaRegistryClient()
+	ctx := context.Background()
+	if _, err := client.GetMode(ctx, server.URL, nil); err == nil {
+		t.Error("expected a JSON decode error for a malformed /mode response")
+	}
+	if _, err := client.GetConfig(ctx, server.URL, nil); err == nil {
+		t.Error("expected an error for a 500 /config response")
+	}
+	if err := client.PutConfig(ctx, server.URL, "full", nil); err == nil {
+		t.Error("expected an error for a 500 PUT /config response")
+	}
+}
