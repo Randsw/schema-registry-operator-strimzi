@@ -1,3 +1,9 @@
+## [1.23.1](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.23.0...1.23.1) (2026-12-12)
+
+### 🛠 Fixes
+
+* **chart:** only pass --enable-schema-registry-rest when enabled; widen e2e warm-up ([#377](https://github.com/Randsw/schema-registry-operator-strimzi/issues/377)) ([38d00e8](https://github.com/Randsw/schema-registry-operator-strimzi/commit/38d00e83b6493cc2d92e991eba54a787605865da))
+
 ## [1.23.0](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.22.0...1.23.0) (2026-12-12)
 
 ### 🚀 Features
