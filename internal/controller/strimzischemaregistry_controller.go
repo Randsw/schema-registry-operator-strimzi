@@ -384,8 +384,12 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	// Garbage-collect operator-owned secrets orphaned by CR deletion or
 	// spec.tlssecretname transitions. Hygiene only: failures are logged and
 	// never fail reconciliation, so it runs before the validation early
-	// returns too.
-	r.gcOrphanedSecrets(ctx, instance, logger)
+	// returns too. It is a labeled List, so run it only when the controller
+	// has not yet observed the current generation instead of on every
+	// steady-state reconcile (including the 12h TLS recheck) (L-1).
+	if shouldRunOrphanedSecretGC(instance) {
+		r.gcOrphanedSecrets(ctx, instance, logger)
+	}
 
 	// Validate the CR name and arbitrary configuration before any resource is
 	// rendered (M-3/M-8).
@@ -909,6 +913,21 @@ func (r *StrimziSchemaRegistryReconciler) setReconcileErrorStatus(
 	if updateErr != nil {
 		logger.Error(updateErr, "Failed to update CR status with the reconcile error")
 	}
+}
+
+// shouldRunOrphanedSecretGC reports whether the orphaned-secret hygiene pass
+// should run for this reconcile. The pass exists to clean up derived secrets
+// left behind by a spec.tlssecretname change (a generation bump) and by CR
+// creation/upgrade (no observed Ready condition yet). Secret-delete events do
+// not need it: reconciliation recreates a deleted operator-owned secret
+// directly, and CR deletion is handled by owner-reference garbage collection.
+// Skipping it in steady state avoids a labeled List on every reconcile,
+// including the periodic TLS recheck (L-1).
+func shouldRunOrphanedSecretGC(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) bool {
+	if ready := meta.FindStatusCondition(instance.Status.Conditions, "Ready"); ready != nil {
+		return ready.ObservedGeneration < instance.Generation
+	}
+	return true
 }
 
 // setProgressingStatus records Ready=False/Progressing on an early return that

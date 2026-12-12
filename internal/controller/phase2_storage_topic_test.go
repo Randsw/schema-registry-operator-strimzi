@@ -145,3 +145,38 @@ func TestReconcileTerminalInvalidStorageTopic(t *testing.T) {
 		t.Errorf("expected a Deployment after the topic repair, got %v", err)
 	}
 }
+
+// TestShouldRunOrphanedSecretGC covers the L-1 gate: the labeled GC List runs
+// on CR creation/upgrade and on generation changes (e.g. a tlssecretname
+// rename), but not on every steady-state reconcile (including the periodic
+// TLS recheck).
+func TestShouldRunOrphanedSecretGC(t *testing.T) {
+	tests := []struct {
+		name       string
+		generation int64
+		observed   *int64
+		want       bool
+	}{
+		{name: "no Ready condition yet", generation: 1, want: true},
+		{name: "generation not yet observed", generation: 2, observed: ptr.To(int64(1)), want: true},
+		{name: "steady state", generation: 2, observed: ptr.To(int64(2)), want: false},
+		{name: "observed ahead of generation", generation: 2, observed: ptr.To(int64(3)), want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			inst := newTestInstance()
+			inst.Generation = tc.generation
+			if tc.observed != nil {
+				inst.Status.Conditions = []metav1.Condition{{
+					Type:               "Ready",
+					Status:             metav1.ConditionTrue,
+					Reason:             "Ready",
+					ObservedGeneration: *tc.observed,
+				}}
+			}
+			if got := shouldRunOrphanedSecretGC(inst); got != tc.want {
+				t.Errorf("shouldRunOrphanedSecretGC() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
