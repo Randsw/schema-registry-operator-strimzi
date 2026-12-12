@@ -1532,6 +1532,42 @@ func (r *StrimziSchemaRegistryReconciler) mapKafkaToRequests(ctx context.Context
 	return requests
 }
 
+// storageTopicName returns the effective Kafka storage topic name for the CR:
+// spec.kafkastoretopic when set, otherwise the Schema Registry default.
+func storageTopicName(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
+	if topic := instance.Spec.KafkastoreTopic; topic != "" {
+		return topic
+	}
+	return "registry-schemas"
+}
+
+// mapKafkaTopicToRequests enqueues reconcile requests for the
+// StrimziSchemaRegistry CRs whose storage topic is the watched KafkaTopic.
+// Without this watch, repairing a misconfigured topic (partitions,
+// cleanup.policy, min.insync.replicas) only converged through the error
+// backoff clock, and the kafkatopics watch RBAC verb was dead (M-1).
+func (r *StrimziSchemaRegistryReconciler) mapKafkaTopicToRequests(ctx context.Context, obj client.Object) []reconcile.Request {
+	list := &strimziregistryoperatorv1beta1.StrimziSchemaRegistryList{}
+	if err := r.List(ctx, list, client.InNamespace(obj.GetNamespace())); err != nil {
+		log.FromContext(ctx).Error(err, "Failed to list StrimziSchemaRegistry CRs for the KafkaTopic watch mapper")
+		return nil
+	}
+	topicName := obj.GetName()
+	requests := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		if storageTopicName(&list.Items[i]) != topicName {
+			continue
+		}
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{
+				Name:      list.Items[i].Name,
+				Namespace: list.Items[i].Namespace,
+			},
+		})
+	}
+	return requests
+}
+
 // mapStrimziResourceToRequests enqueues reconcile requests for the
 // StrimziSchemaRegistry CRs attached to the same Kafka cluster as the watched
 // object, matched via the strimzi.io/cluster label. It backs the KafkaUser
@@ -1760,6 +1796,10 @@ func (r *StrimziSchemaRegistryReconciler) SetupWithManager(mgr ctrl.Manager) err
 			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 				return r.mapStrimziResourceToRequests(ctx, obj, true)
 			}),
+		).
+		Watches(
+			&kafka.KafkaTopic{},
+			handler.EnqueueRequestsFromMapFunc(r.mapKafkaTopicToRequests),
 		).
 		Owns(&apps.Deployment{}).
 		Owns(&v1.Service{}).
