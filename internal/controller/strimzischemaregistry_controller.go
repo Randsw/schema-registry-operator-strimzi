@@ -579,8 +579,33 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	}
 
 	// Validate the storage topic when Strimzi manages it through a KafkaTopic
-	// CR, before a wrong topic shape can lose schema history (M-1).
+	// CR, before a wrong topic shape can lose schema history (M-1). A wrong
+	// topic configuration is terminal user error, not a transient failure:
+	// record Ready=False/InvalidStorageTopic, emit one Warning event and do
+	// not requeue. The KafkaTopic watch (M-1) re-triggers reconciliation when
+	// the topic is repaired (M-2).
 	if err = r.validateManagedStorageTopic(ctx, instance); err != nil {
+		if isStorageTopicConfigError(err) {
+			logger.Info("Invalid storage topic configuration; skipping reconciliation", "Reason", err)
+			changed := meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+				Type:               "Ready",
+				Status:             metav1.ConditionFalse,
+				Reason:             "InvalidStorageTopic",
+				Message:            err.Error(),
+				ObservedGeneration: instance.Generation,
+			})
+			instance.Status.Status = "InvalidStorageTopic"
+			if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
+				if statusErr := r.Status().Update(ctx, instance); statusErr != nil {
+					logger.Error(statusErr, "Failed to update CR status")
+					return ctrl.Result{}, statusErr
+				}
+			}
+			if changed && r.Recorder != nil {
+				r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "InvalidStorageTopic", "Validate", "%s", err.Error())
+			}
+			return ctrl.Result{}, nil
+		}
 		logger.Error(err, "Storage topic validation failed")
 		monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
 		r.setReconcileErrorStatus(ctx, instance, origStatus, logger, err)

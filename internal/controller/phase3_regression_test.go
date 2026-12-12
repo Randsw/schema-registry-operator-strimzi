@@ -96,16 +96,17 @@ func TestValidateManagedStorageTopic(t *testing.T) {
 	}
 
 	tests := []struct {
-		name    string
-		topic   *kafka.KafkaTopic
-		wantErr string
+		name          string
+		topic         *kafka.KafkaTopic
+		wantErr       string
+		wantConfigErr bool
 	}{
 		{name: "no KafkaTopic means externally managed", wantErr: ""},
 		{name: "valid compact single-partition topic", topic: topic(1, 3, kafka.MapStringObject{"cleanup.policy": "compact", "min.insync.replicas": "2"})},
-		{name: "wrong partition count", topic: topic(2, 3, kafka.MapStringObject{"cleanup.policy": "compact"}), wantErr: "exactly one partition"},
-		{name: "wrong cleanup policy", topic: topic(1, 3, kafka.MapStringObject{"cleanup.policy": "delete"}), wantErr: "cleanup.policy=compact"},
-		{name: "too few replicas", topic: topic(1, 2, kafka.MapStringObject{"cleanup.policy": "compact"}), wantErr: "below spec.kafkastoretopicreplicationfactor"},
-		{name: "invalid min.insync.replicas", topic: topic(1, 3, kafka.MapStringObject{"cleanup.policy": "compact", "min.insync.replicas": "4"}), wantErr: "invalid min.insync.replicas"},
+		{name: "wrong partition count", topic: topic(2, 3, kafka.MapStringObject{"cleanup.policy": "compact"}), wantErr: "exactly one partition", wantConfigErr: true},
+		{name: "wrong cleanup policy", topic: topic(1, 3, kafka.MapStringObject{"cleanup.policy": "delete"}), wantErr: "cleanup.policy=compact", wantConfigErr: true},
+		{name: "too few replicas", topic: topic(1, 2, kafka.MapStringObject{"cleanup.policy": "compact"}), wantErr: "below spec.kafkastoretopicreplicationfactor", wantConfigErr: true},
+		{name: "invalid min.insync.replicas", topic: topic(1, 3, kafka.MapStringObject{"cleanup.policy": "compact", "min.insync.replicas": "4"}), wantErr: "invalid min.insync.replicas", wantConfigErr: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -124,6 +125,9 @@ func TestValidateManagedStorageTopic(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+			}
+			if got := isStorageTopicConfigError(err); got != tc.wantConfigErr {
+				t.Errorf("isStorageTopicConfigError(%v) = %v, want %v", err, got, tc.wantConfigErr)
 			}
 		})
 	}

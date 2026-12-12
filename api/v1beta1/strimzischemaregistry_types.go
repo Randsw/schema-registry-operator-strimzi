@@ -234,10 +234,12 @@ type StrimziSchemaRegistryStatus struct {
 	// Status of the Schema Registry deployment. One of Ok (the Deployment is
 	// ready), NotReady (starting or not converged), InvalidSpec (the spec
 	// combination is invalid, e.g. clientauth without securehttp),
-	// InvalidTLSSecret (the user-provided TLS secret is missing or invalid)
-	// or ReconcileError (the last reconciliation failed; see the Ready
-	// condition message for the cause).
-	// +kubebuilder:validation:Enum=Ok;NotReady;InvalidSpec;InvalidTLSSecret;ReconcileError
+	// InvalidTLSSecret (the user-provided TLS secret is missing or invalid),
+	// InvalidStorageTopic (the KafkaTopic storing schemas has an unsupported
+	// configuration; fix the topic, the KafkaTopic watch re-triggers
+	// reconciliation) or ReconcileError (the last reconciliation failed; see
+	// the Ready condition message for the cause).
+	// +kubebuilder:validation:Enum=Ok;NotReady;InvalidSpec;InvalidTLSSecret;InvalidStorageTopic;ReconcileError
 	Status string `json:"status"`
 }
 
