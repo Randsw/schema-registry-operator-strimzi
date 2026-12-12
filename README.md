@@ -384,6 +384,38 @@ spec:
 
   See also: Schema Registry [Configuring the REST API for HTTP or HTTPS](https://docs.confluent.io/platform/current/schema-registry/security/index.html#configuring-the-rest-api-for-http-or-https)
 
+- `certificate` asks the operator to manage a cert-manager `Certificate` for the REST API instead of the
+  Strimzi-CA-signed `<name>-tls` secret or a user-provided secret. It requires `securehttp: true`, is mutually
+  exclusive with `tlssecretname`, and requires cert-manager to be installed:
+
+  ```yaml
+  spec:
+    securehttp: true
+    certificate:
+      issuerRef:
+        name: my-ca-issuer
+        kind: ClusterIssuer   # or Issuer (namespaced)
+      duration: 2160h         # optional; cert-manager defaults apply
+      renewBefore: 720h       # optional
+      dnsNames: []            # optional extra SANs
+  ```
+
+  The operator creates a `Certificate` named after the CR with `secretName: <name>-cm-tls` and the default SANs
+  `<name>`, `<name>.<namespace>`, `<name>.<namespace>.svc`, `<name>.<namespace>.svc.cluster.local`, plus any
+  `dnsNames` entries. The issued secret flows through the existing PEM→JKS ingestion path, so renewals are picked
+  up by the Secret watch, the derived JKS secret is regenerated, and the pods roll once on the content change.
+
+  While the Certificate is not `Ready`, the CR reports `Ready=False` with reason `CertificateNotReady` and no
+  Deployment is rendered; the Certificate watch re-triggers reconciliation when issuance completes. If the
+  cert-manager CRD is absent, the CR reports `Ready=False` with reason `CertManagerUnavailable` and requeues every
+  5 minutes instead of entering the error backoff. A same-name `Certificate` controlled by another resource is
+  refused, consistent with the Deployment and Secret ownership policy.
+
+  **Trust:** with a cert-manager-issued certificate, REST API clients must trust the cert-manager CA (not the
+  Strimzi cluster CA). REST API mTLS (`clientauth`) is independent of the serving certificate: client
+  certificates are still verified against the Strimzi cluster CA. The chart ships the RBAC for Certificates;
+  cert-manager itself is not bundled and must be installed separately.
+
 - `kafkastoretopic` is the name of the Kafka topic Schema Registry uses to store schemas. Default is `registry-schemas`.
 
   **Retention on CR deletion:** deleting the `StrimziSchemaRegistry` never deletes this topic or the

@@ -33,6 +33,14 @@ Strimzi Kafka cluster (see the
 [operator README](../../README.md) for the full CR reference, examples and
 supported versions).
 
+### cert-manager (optional)
+
+The chart does not install cert-manager. If you use `spec.certificate` on the
+CR, install cert-manager separately and create an `Issuer`/`ClusterIssuer`.
+The manager role already includes the `cert-manager.io/certificates` verbs the
+operator needs. Remove that rule from `cluster_roles` if your platform forbids
+granting it.
+
 ## What the chart installs
 
 - The operator `Deployment` (image `ghcr.io/randsw/strimzi-schema-registry-operator`).
