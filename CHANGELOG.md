@@ -1,3 +1,9 @@
+## [1.21.6](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.21.5...1.21.6) (2026-12-12)
+
+### 🛠 Fixes
+
+* phase 2 — Strimzi integration hardening ([#373](https://github.com/Randsw/schema-registry-operator-strimzi/issues/373)) ([31b4c59](https://github.com/Randsw/schema-registry-operator-strimzi/commit/31b4c59929a40576bab6223e79929e20b6cfe4de))
+
 ## [1.21.5](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.21.4...1.21.5) (2026-12-12)
 
 ### 🧪 Tests
