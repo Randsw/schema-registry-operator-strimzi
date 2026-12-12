@@ -172,10 +172,14 @@ verify-generated: manifests generate fmt
 test-race: envtest ## Run the non-e2e suite with the Go race detector.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test -race $$(go list ./... | grep -v /e2e)
 
-# Ginkgo repeat/stress run for the controller suite.
+# Ginkgo repeat/stress run for the controller suite. `go test -count` repeats
+# the whole TestControllers entry point (and every plain Go test), which is the
+# supported way to repeat without the external Ginkgo CLI; the former
+# -ginkgo.repeat flag is a Ginkgo-CLI-only flag and made the target fail.
 .PHONY: test-stress
-test-stress: envtest ## Repeat the controller suite to expose ordering/race bugs.
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./internal/controller/... -ginkgo.repeat=3 -timeout=30m
+test-stress: envtest ginkgo ## Repeat the controller suite to expose ordering/race bugs.
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
+		$(GINKGO) -repeat=3 -timeout=30m ./internal/controller
 
 # Mutation testing validates assertion strength rather than line coverage.
 # Run nightly by .github/workflows/mutation.yaml; not part of the PR gate
@@ -306,6 +310,7 @@ CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 GREMLINS ?= $(LOCALBIN)/gremlins
+GINKGO ?= $(LOCALBIN)/ginkgo
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.3
@@ -313,6 +318,7 @@ CONTROLLER_TOOLS_VERSION ?= v0.23.0
 ENVTEST_VERSION ?= release-0.25
 GOLANGCI_LINT_VERSION ?= v2.15.0
 GREMLINS_VERSION ?= v0.8.0
+GINKGO_VERSION ?= v2.35.0
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
@@ -328,6 +334,11 @@ $(CONTROLLER_GEN): $(LOCALBIN)
 envtest: $(ENVTEST) ## Download setup-envtest locally if necessary.
 $(ENVTEST): $(LOCALBIN)
 	$(call go-install-tool,$(ENVTEST),sigs.k8s.io/controller-runtime/tools/setup-envtest,$(ENVTEST_VERSION))
+
+.PHONY: ginkgo
+ginkgo: $(GINKGO) ## Download the ginkgo CLI locally if necessary.
+$(GINKGO): $(LOCALBIN)
+	$(call go-install-tool,$(GINKGO),github.com/onsi/ginkgo/v2/ginkgo,$(GINKGO_VERSION))
 
 .PHONY: gremlins
 gremlins: $(GREMLINS) ## Download gremlins (mutation testing) locally if necessary.
