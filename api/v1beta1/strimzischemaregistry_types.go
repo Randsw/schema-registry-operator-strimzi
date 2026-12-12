@@ -47,6 +47,11 @@ type StrimziSchemaRegistrySpec struct {
 	// SSL uses mTLS with certificates from the referenced KafkaUser secret.
 	// SASL_SSL and SASL_PLAINTEXT use SCRAM-SHA-512, auto-detected from the
 	// referenced KafkaUser secret. PLAINTEXT requires no KafkaUser secret.
+	//
+	// Except for PLAINTEXT, the KafkaUser is resolved by name: it must be
+	// named exactly after this StrimziSchemaRegistry and live in the same
+	// namespace. A missing user is reported as a dependency-not-ready
+	// condition, not an authentication mismatch.
 	// +kubebuilder:validation:Enum=SSL;SASL_SSL;PLAINTEXT;SASL_PLAINTEXT
 	SecurityProtocol string `json:"securityprotocol,omitempty"`
 
@@ -118,6 +123,13 @@ type StrimziSchemaRegistrySpec struct {
 
 	// KafkastoreTopic is the name of the Kafka topic Schema Registry uses to store
 	// schemas. Defaults to "registry-schemas".
+	//
+	// Deleting the StrimziSchemaRegistry never deletes this topic or the
+	// schemas stored in it. The topic is data, not an owned workload: the
+	// operator never creates or deletes it, and recreating the CR with the
+	// same kafkastoretopic resurrects the retained schemas. To wipe registry
+	// state deliberately, delete the CR and then delete or reconfigure the
+	// topic (for example via its KafkaTopic CR).
 	// +kubebuilder:default="registry-schemas"
 	KafkastoreTopic string `json:"kafkastoretopic,omitempty"`
 
@@ -234,10 +246,12 @@ type StrimziSchemaRegistryStatus struct {
 	// Status of the Schema Registry deployment. One of Ok (the Deployment is
 	// ready), NotReady (starting or not converged), InvalidSpec (the spec
 	// combination is invalid, e.g. clientauth without securehttp),
-	// InvalidTLSSecret (the user-provided TLS secret is missing or invalid)
-	// or ReconcileError (the last reconciliation failed; see the Ready
-	// condition message for the cause).
-	// +kubebuilder:validation:Enum=Ok;NotReady;InvalidSpec;InvalidTLSSecret;ReconcileError
+	// InvalidTLSSecret (the user-provided TLS secret is missing or invalid),
+	// InvalidStorageTopic (the KafkaTopic storing schemas has an unsupported
+	// configuration; fix the topic, the KafkaTopic watch re-triggers
+	// reconciliation) or ReconcileError (the last reconciliation failed; see
+	// the Ready condition message for the cause).
+	// +kubebuilder:validation:Enum=Ok;NotReady;InvalidSpec;InvalidTLSSecret;InvalidStorageTopic;ReconcileError
 	Status string `json:"status"`
 }
 

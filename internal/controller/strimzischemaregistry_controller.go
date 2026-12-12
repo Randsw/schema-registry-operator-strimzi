@@ -384,8 +384,12 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	// Garbage-collect operator-owned secrets orphaned by CR deletion or
 	// spec.tlssecretname transitions. Hygiene only: failures are logged and
 	// never fail reconciliation, so it runs before the validation early
-	// returns too.
-	r.gcOrphanedSecrets(ctx, instance, logger)
+	// returns too. It is a labeled List, so run it only when the controller
+	// has not yet observed the current generation instead of on every
+	// steady-state reconcile (including the 12h TLS recheck) (L-1).
+	if shouldRunOrphanedSecretGC(instance) {
+		r.gcOrphanedSecrets(ctx, instance, logger)
+	}
 
 	// Validate the CR name and arbitrary configuration before any resource is
 	// rendered (M-3/M-8).
@@ -579,8 +583,33 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	}
 
 	// Validate the storage topic when Strimzi manages it through a KafkaTopic
-	// CR, before a wrong topic shape can lose schema history (M-1).
+	// CR, before a wrong topic shape can lose schema history (M-1). A wrong
+	// topic configuration is terminal user error, not a transient failure:
+	// record Ready=False/InvalidStorageTopic, emit one Warning event and do
+	// not requeue. The KafkaTopic watch (M-1) re-triggers reconciliation when
+	// the topic is repaired (M-2).
 	if err = r.validateManagedStorageTopic(ctx, instance); err != nil {
+		if isStorageTopicConfigError(err) {
+			logger.Info("Invalid storage topic configuration; skipping reconciliation", "Reason", err)
+			changed := meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+				Type:               "Ready",
+				Status:             metav1.ConditionFalse,
+				Reason:             "InvalidStorageTopic",
+				Message:            err.Error(),
+				ObservedGeneration: instance.Generation,
+			})
+			instance.Status.Status = "InvalidStorageTopic"
+			if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
+				if statusErr := r.Status().Update(ctx, instance); statusErr != nil {
+					logger.Error(statusErr, "Failed to update CR status")
+					return ctrl.Result{}, statusErr
+				}
+			}
+			if changed && r.Recorder != nil {
+				r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "InvalidStorageTopic", "Validate", "%s", err.Error())
+			}
+			return ctrl.Result{}, nil
+		}
 		logger.Error(err, "Storage topic validation failed")
 		monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
 		r.setReconcileErrorStatus(ctx, instance, origStatus, logger, err)
@@ -884,6 +913,21 @@ func (r *StrimziSchemaRegistryReconciler) setReconcileErrorStatus(
 	if updateErr != nil {
 		logger.Error(updateErr, "Failed to update CR status with the reconcile error")
 	}
+}
+
+// shouldRunOrphanedSecretGC reports whether the orphaned-secret hygiene pass
+// should run for this reconcile. The pass exists to clean up derived secrets
+// left behind by a spec.tlssecretname change (a generation bump) and by CR
+// creation/upgrade (no observed Ready condition yet). Secret-delete events do
+// not need it: reconciliation recreates a deleted operator-owned secret
+// directly, and CR deletion is handled by owner-reference garbage collection.
+// Skipping it in steady state avoids a labeled List on every reconcile,
+// including the periodic TLS recheck (L-1).
+func shouldRunOrphanedSecretGC(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) bool {
+	if ready := meta.FindStatusCondition(instance.Status.Conditions, "Ready"); ready != nil {
+		return ready.ObservedGeneration < instance.Generation
+	}
+	return true
 }
 
 // setProgressingStatus records Ready=False/Progressing on an early return that
@@ -1532,6 +1576,42 @@ func (r *StrimziSchemaRegistryReconciler) mapKafkaToRequests(ctx context.Context
 	return requests
 }
 
+// storageTopicName returns the effective Kafka storage topic name for the CR:
+// spec.kafkastoretopic when set, otherwise the Schema Registry default.
+func storageTopicName(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
+	if topic := instance.Spec.KafkastoreTopic; topic != "" {
+		return topic
+	}
+	return "registry-schemas"
+}
+
+// mapKafkaTopicToRequests enqueues reconcile requests for the
+// StrimziSchemaRegistry CRs whose storage topic is the watched KafkaTopic.
+// Without this watch, repairing a misconfigured topic (partitions,
+// cleanup.policy, min.insync.replicas) only converged through the error
+// backoff clock, and the kafkatopics watch RBAC verb was dead (M-1).
+func (r *StrimziSchemaRegistryReconciler) mapKafkaTopicToRequests(ctx context.Context, obj client.Object) []reconcile.Request {
+	list := &strimziregistryoperatorv1beta1.StrimziSchemaRegistryList{}
+	if err := r.List(ctx, list, client.InNamespace(obj.GetNamespace())); err != nil {
+		log.FromContext(ctx).Error(err, "Failed to list StrimziSchemaRegistry CRs for the KafkaTopic watch mapper")
+		return nil
+	}
+	topicName := obj.GetName()
+	requests := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		if storageTopicName(&list.Items[i]) != topicName {
+			continue
+		}
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{
+				Name:      list.Items[i].Name,
+				Namespace: list.Items[i].Namespace,
+			},
+		})
+	}
+	return requests
+}
+
 // mapStrimziResourceToRequests enqueues reconcile requests for the
 // StrimziSchemaRegistry CRs attached to the same Kafka cluster as the watched
 // object, matched via the strimzi.io/cluster label. It backs the KafkaUser
@@ -1565,6 +1645,11 @@ func (r *StrimziSchemaRegistryReconciler) mapStrimziResourceToRequests(ctx conte
 	}
 	return requests
 }
+
+// tlsSecretNameFieldIndex is the cache index on spec.tlssecretname. It turns
+// the Secret name-path lookup from a namespace-wide List into a keyed cache
+// lookup, so cluster-wide Secret churn does not cost O(CRs) per event (M-7).
+const tlsSecretNameFieldIndex = "spec.tlssecretname"
 
 // mapSecretToRequests enqueues reconcile requests for the StrimziSchemaRegistry
 // CRs affected by a Secret event. Two matching paths:
@@ -1661,13 +1746,17 @@ func (r *StrimziSchemaRegistryReconciler) mapSecretToRequests(ctx context.Contex
 	}
 
 	// Name path: user-provided REST API TLS secrets referenced via
-	// spec.tlssecretname. Namespace-scoped so unrelated secrets only pay the
-	// cost of listing the (typically few) CRs in their own namespace. Skipped
-	// entirely for cluster CA cert secrets, which can only match via the
-	// label path (B11).
+	// spec.tlssecretname. The cache index on spec.tlssecretname keeps this a
+	// keyed lookup instead of listing every CR in the namespace, so busy
+	// clusters with heavy Secret churn (cert-manager, external-secrets) do
+	// not pay O(CRs) per event (M-7). Skipped entirely for cluster CA cert
+	// secrets, which can only match via the label path (B11).
 	if !isClusterCA {
 		tlsReferencing := &strimziregistryoperatorv1beta1.StrimziSchemaRegistryList{}
-		if err := r.List(ctx, tlsReferencing, client.InNamespace(obj.GetNamespace())); err != nil {
+		if err := r.List(ctx, tlsReferencing,
+			client.InNamespace(obj.GetNamespace()),
+			client.MatchingFields{tlsSecretNameFieldIndex: obj.GetName()},
+		); err != nil {
 			log.FromContext(ctx).Error(err, "Failed to list StrimziSchemaRegistry CRs for the Secret name watch path")
 		} else {
 			for i := range tlsReferencing.Items {
@@ -1744,6 +1833,19 @@ func secretWatchPredicate() predicate.Funcs {
 // secretWatchPredicate so operator-issued Create/Update events stay
 // suppressed while deletions of operator-managed secrets are observed.
 func (r *StrimziSchemaRegistryReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	// Index spec.tlssecretname so a Secret event resolves its referencing CRs
+	// with a keyed cache lookup instead of a namespace-wide List (M-7).
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(),
+		&strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}, tlsSecretNameFieldIndex,
+		func(obj client.Object) []string {
+			cr, ok := obj.(*strimziregistryoperatorv1beta1.StrimziSchemaRegistry)
+			if !ok || cr.Spec.TLSSecretName == "" {
+				return nil
+			}
+			return []string{cr.Spec.TLSSecretName}
+		}); err != nil {
+		return fmt.Errorf("failed to index StrimziSchemaRegistry by %s: %w", tlsSecretNameFieldIndex, err)
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}).
 		Watches(
@@ -1760,6 +1862,10 @@ func (r *StrimziSchemaRegistryReconciler) SetupWithManager(mgr ctrl.Manager) err
 			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 				return r.mapStrimziResourceToRequests(ctx, obj, true)
 			}),
+		).
+		Watches(
+			&kafka.KafkaTopic{},
+			handler.EnqueueRequestsFromMapFunc(r.mapKafkaTopicToRequests),
 		).
 		Owns(&apps.Deployment{}).
 		Owns(&v1.Service{}).

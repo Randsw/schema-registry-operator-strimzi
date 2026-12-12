@@ -247,6 +247,11 @@ spec:
   - `SASL_PLAINTEXT` — plaintext transport with SCRAM-SHA-512 authentication. Requires a `KafkaUser` with `authentication.type: scram-sha-512`. No certificates or keystore are required.
   - `PLAINTEXT` — plaintext transport with no authentication. No `KafkaUser` secret or certificates are required.
 
+  Except for `PLAINTEXT`, the `KafkaUser` is resolved **by name**: it must be named exactly after the
+  `StrimziSchemaRegistry` (same namespace), which is also the convention the operator documents in its
+  status. If the user does not exist yet, the CR reports a dependency-not-ready message telling you to
+  create it or wait for Strimzi; it does not claim an authentication-type mismatch.
+
   See also: Schema Registry [kafkastore.security.protocol](https://docs.confluent.io/platform/current/schema-registry/installation/config.html#kafkastore-security-protocol) docs.
 
   > **Note**
@@ -381,6 +386,12 @@ spec:
 
 - `kafkastoretopic` is the name of the Kafka topic Schema Registry uses to store schemas. Default is `registry-schemas`.
 
+  **Retention on CR deletion:** deleting the `StrimziSchemaRegistry` never deletes this topic or the
+  schemas stored in it. The topic is data, not an owned workload; the operator never creates or deletes
+  it, and recreating the CR with the same `kafkastoretopic` resurrects the retained schemas. To wipe
+  registry state deliberately, delete the CR and then delete or reconfigure the topic (for example via
+  its `KafkaTopic` CR).
+
   See also: Schema Registry [kafkastore.topic](https://docs.confluent.io/platform/current/schema-registry/installation/config.html#kafkastore-topic) docs.
 
 - `kafkastoretopicreplicationfactor` is the replication factor used when Schema Registry creates the storage topic.
@@ -467,9 +478,13 @@ spec:
 - When the storage topic is managed by a Strimzi `KafkaTopic` CR with the same
   name, the operator validates `partitions: 1`, `cleanup.policy: compact`, the
   replication factor and `min.insync.replicas` before rendering the
-  Deployment. Topics without a `KafkaTopic` CR are treated as externally
-  managed: the operator never creates or deletes them, and their settings must
-  be verified by the cluster administrator.
+  Deployment. A wrong topic configuration is terminal user error: the CR shows
+  `Ready=False` with reason and `status.status` `InvalidStorageTopic`, one
+  `Warning` event is emitted, and no error backoff loop starts. The operator
+  watches `KafkaTopic` CRs, so repairing the topic re-triggers reconciliation
+  without an operator restart. Topics without a `KafkaTopic` CR are treated as
+  externally managed: the operator never creates or deletes them, and their
+  settings must be verified by the cluster administrator.
 
 ### CR status
 
@@ -486,6 +501,7 @@ surplus replicas terminate), the CR shows `Ready=False` with reason `NotReady`.
 | `NotReady`        | The Deployment is starting, unavailable or not yet converged.               |
 | `InvalidSpec`     | The spec combination is invalid (e.g. `clientauth` without `securehttp`).   |
 | `InvalidTLSSecret`| The user-provided TLS secret is missing or does not match the contract.     |
+| `InvalidStorageTopic`| The managed storage `KafkaTopic` has an unsupported configuration; fix the topic. |
 | `ReconcileError`  | The last reconciliation failed; the `Ready` condition message has the cause.|
 
 Upgrading the operator may trigger a one-time rollout of existing Schema Registry deployments even when the

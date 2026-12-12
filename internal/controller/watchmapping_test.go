@@ -202,3 +202,71 @@ func TestKafkaWatchMapperInjection(t *testing.T) {
 		}
 	})
 }
+
+// TestMapKafkaTopicToRequests covers the KafkaTopic watch mapper (M-1): a
+// topic event must enqueue exactly the CRs whose effective storage topic is
+// that topic. Repairing the topic then converges the CR without waiting for
+// the error backoff clock.
+func TestMapKafkaTopicToRequests(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = strimziregistryoperatorv1beta1.AddToScheme(scheme)
+
+	explicit := newTestInstance()
+	explicit.Name = "sr-explicit"
+	explicit.Namespace = "default"
+	explicit.Spec.KafkastoreTopic = "sr-schemas"
+
+	defaulted := newTestInstance()
+	defaulted.Name = "sr-default"
+	defaulted.Namespace = "default"
+	defaulted.Spec.KafkastoreTopic = ""
+
+	unrelated := newTestInstance()
+	unrelated.Name = "sr-unrelated"
+	unrelated.Namespace = "default"
+	unrelated.Spec.KafkastoreTopic = "other-topic"
+
+	otherNamespace := newTestInstance()
+	otherNamespace.Name = "sr-other-namespace"
+	otherNamespace.Namespace = "other-ns"
+	otherNamespace.Spec.KafkastoreTopic = "sr-schemas"
+
+	reconciler := &StrimziSchemaRegistryReconciler{
+		Client: fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(explicit, defaulted, unrelated, otherNamespace).Build(),
+		Scheme: scheme,
+	}
+	ctx := context.Background()
+
+	topic := func(namespace, name string) *kafka.KafkaTopic {
+		return &kafka.KafkaTopic{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+	}
+
+	t.Run("explicit storage topic enqueues its CR only", func(t *testing.T) {
+		got := sortedRequestNames(reconciler.mapKafkaTopicToRequests(ctx, topic("default", "sr-schemas")))
+		want := []types.NamespacedName{{Namespace: "default", Name: "sr-explicit"}}
+		if len(got) != 1 || got[0] != want[0] {
+			t.Errorf("expected %v, got %v", want, got)
+		}
+	})
+
+	t.Run("default storage topic name matches a CR with an unset field", func(t *testing.T) {
+		got := sortedRequestNames(reconciler.mapKafkaTopicToRequests(ctx, topic("default", "registry-schemas")))
+		want := []types.NamespacedName{{Namespace: "default", Name: "sr-default"}}
+		if len(got) != 1 || got[0] != want[0] {
+			t.Errorf("expected %v, got %v", want, got)
+		}
+	})
+
+	t.Run("unrelated topic enqueues nothing", func(t *testing.T) {
+		if got := reconciler.mapKafkaTopicToRequests(ctx, topic("default", "not-a-storage-topic")); len(got) != 0 {
+			t.Errorf("expected no requests, got %v", got)
+		}
+	})
+
+	t.Run("same topic name in another namespace is not matched", func(t *testing.T) {
+		if got := reconciler.mapKafkaTopicToRequests(ctx, topic("other-ns-2", "sr-schemas")); len(got) != 0 {
+			t.Errorf("expected no requests, got %v", got)
+		}
+	})
+}

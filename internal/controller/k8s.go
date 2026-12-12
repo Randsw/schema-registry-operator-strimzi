@@ -1106,6 +1106,30 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaBootstrapServers(instance *str
 		kafkaListener, kafkaCluster.Name, kafkaCluster.Namespace, strings.Join(available, ", "), instance.Name, instance.Namespace)
 }
 
+// storageTopicConfigError marks a storage-topic validation failure caused by
+// user configuration — wrong partition count, non-compacted cleanup.policy,
+// too few replicas or an invalid min.insync.replicas — rather than a
+// transient dependency. Reconcile turns it into a terminal
+// Ready=False/InvalidStorageTopic status with a single Warning event and no
+// requeue; the KafkaTopic watch re-triggers reconciliation when the topic is
+// repaired (M-2).
+type storageTopicConfigError struct {
+	message string
+}
+
+func (e *storageTopicConfigError) Error() string { return e.message }
+
+func newStorageTopicConfigError(format string, args ...any) error {
+	return &storageTopicConfigError{message: fmt.Sprintf(format, args...)}
+}
+
+// isStorageTopicConfigError reports whether err is a terminal storage-topic
+// configuration error (as opposed to a transient read/wait condition).
+func isStorageTopicConfigError(err error) bool {
+	var target *storageTopicConfigError
+	return go_err.As(err, &target)
+}
+
 // validateManagedStorageTopic validates the Schema Registry storage topic when
 // it is managed by a Strimzi KafkaTopic CR in the same namespace. External
 // topics without a KafkaTopic CR cannot be inspected without a Kafka Admin
@@ -1135,25 +1159,25 @@ func (r *StrimziSchemaRegistryReconciler) validateManagedStorageTopic(
 		return fmt.Errorf("KafkaTopic %s/%s has no spec yet; waiting for Strimzi to reconcile the storage topic", instance.Namespace, topicName)
 	}
 	if topic.Spec.Partitions != nil && *topic.Spec.Partitions != 1 {
-		return fmt.Errorf("KafkaTopic %s/%s must have exactly one partition for Schema Registry storage, got %d", instance.Namespace, topicName, *topic.Spec.Partitions)
+		return newStorageTopicConfigError("KafkaTopic %s/%s must have exactly one partition for Schema Registry storage, got %d", instance.Namespace, topicName, *topic.Spec.Partitions)
 	}
 	replicas := int32(0)
 	if topic.Spec.Replicas != nil {
 		replicas = *topic.Spec.Replicas
 	}
 	if replicas < 1 {
-		return fmt.Errorf("KafkaTopic %s/%s must have at least one replica", instance.Namespace, topicName)
+		return newStorageTopicConfigError("KafkaTopic %s/%s must have at least one replica", instance.Namespace, topicName)
 	}
 	if instance.Spec.KafkastoreTopicReplicationFactor != nil && replicas < *instance.Spec.KafkastoreTopicReplicationFactor {
-		return fmt.Errorf("KafkaTopic %s/%s has %d replicas, below spec.kafkastoretopicreplicationfactor=%d", instance.Namespace, topicName, replicas, *instance.Spec.KafkastoreTopicReplicationFactor)
+		return newStorageTopicConfigError("KafkaTopic %s/%s has %d replicas, below spec.kafkastoretopicreplicationfactor=%d", instance.Namespace, topicName, replicas, *instance.Spec.KafkastoreTopicReplicationFactor)
 	}
 	if policy, ok := topic.Spec.Config["cleanup.policy"]; !ok || fmt.Sprint(policy) != "compact" {
-		return fmt.Errorf("KafkaTopic %s/%s must set config.cleanup.policy=compact, got %v", instance.Namespace, topicName, topic.Spec.Config["cleanup.policy"])
+		return newStorageTopicConfigError("KafkaTopic %s/%s must set config.cleanup.policy=compact, got %v", instance.Namespace, topicName, topic.Spec.Config["cleanup.policy"])
 	}
 	if raw, ok := topic.Spec.Config["min.insync.replicas"]; ok {
 		minISR, err := strconv.ParseInt(fmt.Sprint(raw), 10, 32)
 		if err != nil || minISR < 1 || int32(minISR) > replicas {
-			return fmt.Errorf("KafkaTopic %s/%s has invalid min.insync.replicas=%v for %d replicas", instance.Namespace, topicName, raw, replicas)
+			return newStorageTopicConfigError("KafkaTopic %s/%s has invalid min.insync.replicas=%v for %d replicas", instance.Namespace, topicName, raw, replicas)
 		}
 	}
 	return nil

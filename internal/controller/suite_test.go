@@ -55,6 +55,7 @@ var cancel context.CancelFunc
 
 const kafkaCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.3.1/install/cluster-operator/040-Crd-kafka.yaml"
 const kafkaUserCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.3.1/install/cluster-operator/044-Crd-kafkauser.yaml"
+const kafkaTopicCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.3.1/install/cluster-operator/043-Crd-kafkatopic.yaml"
 
 // DownloadCRD downloads a CRD from a URL and converts it to *apiextensionsv1.CustomResourceDefinition
 func DownloadCRD(ctx context.Context, url string) (*apiextensionsv1.CustomResourceDefinition, error) {
@@ -116,11 +117,20 @@ var _ = BeforeSuite(func() {
 		Fail(fmt.Sprintf("Failed to download KafkaUser CRD: %v", err))
 	}
 
+	// The KafkaTopic watch needs the CRD installed: an informer for a kind
+	// whose CRD is absent prevents the controller from starting.
+	kafkaTopicCRD, err := DownloadCRD(ctx, kafkaTopicCRDUrl)
+	if err != nil {
+		Fail(fmt.Sprintf("Failed to download KafkaTopic CRD: %v", err))
+	}
+
 	CRDs := []*apiextensionsv1.CustomResourceDefinition{}
 
 	CRDs = append(CRDs, kafkaCRD)
 
 	CRDs = append(CRDs, kafkaUserCRD)
+
+	CRDs = append(CRDs, kafkaTopicCRD)
 
 	By("bootstrapping test environment")
 	testEnv = &envtest.Environment{
