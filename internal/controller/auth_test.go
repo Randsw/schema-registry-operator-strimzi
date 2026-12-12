@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -659,4 +660,71 @@ func TestGetKafkaUser(t *testing.T) {
 			t.Errorf("expected nil KafkaUser for a user in another namespace, got %s/%s", got.Name, got.Namespace)
 		}
 	})
+}
+
+// TestResolveKafkaAuthMissingUserMessage guards the M-3/M-5 diagnosability
+// contract: a missing KafkaUser is reported as a dependency-not-ready
+// condition that names the convention (the user must be named after the CR),
+// never as an authentication-type mismatch.
+func TestResolveKafkaAuthMissingUserMessage(t *testing.T) {
+	for _, protocol := range []string{"SSL", "SASL_SSL", "SASL_PLAINTEXT"} {
+		t.Run(protocol, func(t *testing.T) {
+			inst := newTestInstance()
+			inst.Spec.SecurityProtocol = protocol
+
+			_, err := resolveKafkaAuth(inst, nil)
+			if err == nil {
+				t.Fatal("expected an error for a missing KafkaUser")
+			}
+			for _, want := range []string{
+				"KafkaUser default/test-sr not found",
+				"named exactly after the StrimziSchemaRegistry",
+				"wait for Strimzi",
+			} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not contain %q", err.Error(), want)
+				}
+			}
+			if strings.Contains(err.Error(), "authentication") {
+				t.Errorf("missing-user error must not claim an authentication-type mismatch: %q", err.Error())
+			}
+		})
+	}
+}
+
+// TestCredentialSecretNotFoundMessage guards audit L-6: when Strimzi has not
+// yet materialized the KafkaUser credential secret, both the mTLS and SASL
+// paths must surface an actionable "waiting for Strimzi" dependency message
+// instead of a raw API-server NotFound.
+func TestCredentialSecretNotFoundMessage(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = strimziregistryoperatorv1beta1.AddToScheme(scheme)
+	_ = kafka.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+	r := &StrimziSchemaRegistryReconciler{
+		Client: fake.NewClientBuilder().WithScheme(scheme).Build(),
+		Scheme: scheme,
+	}
+	inst := newTestInstance()
+
+	check := func(name string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s: expected a not-found error", name)
+		}
+		for _, want := range []string{
+			"KafkaUser credential secret default/test-sr not found",
+			"waiting for Strimzi to provision it",
+		} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error %q does not contain %q", name, err.Error(), want)
+			}
+		}
+	}
+
+	_, err := r.getSASLUserSecret(inst, context.Background(), logr.Logger{})
+	check("SASL", err)
+
+	_, err = r.getKafkaUserSecret(inst, context.Background(), logr.Logger{}, nil)
+	check("mTLS", err)
 }

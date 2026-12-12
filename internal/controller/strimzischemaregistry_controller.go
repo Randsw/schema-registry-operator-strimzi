@@ -307,7 +307,11 @@ func preBuiltKeystoreMaterialError(secretName string, secret *v1.Secret, keystor
 	return ""
 }
 
-// +kubebuilder:rbac:groups=strimziregistryoperator.randsw.code,resources=strimzischemaregistries,verbs=get;list;watch;create;update;patch;delete
+// The operator never creates, patches or deletes StrimziSchemaRegistry CRs: it
+// only reads them, removes legacy finalizers via Update, and writes status.
+// grant exactly those verbs so a compromised operator pod cannot delete or
+// mutate every CR in the cluster (H-2).
+// +kubebuilder:rbac:groups=strimziregistryoperator.randsw.code,resources=strimzischemaregistries,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=strimziregistryoperator.randsw.code,resources=strimzischemaregistries/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=strimziregistryoperator.randsw.code,resources=strimzischemaregistries/finalizers,verbs=update
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;delete
@@ -607,6 +611,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		}
 		// Deployment created successfully - return and requeue
 		logger.Info("Deployment created successfully", "Deployment.Namespace", deployment.Namespace, "Deployment.Name", deployment.Name)
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "Schema Registry Deployment was created; waiting for the rollout to become ready")
 		// F6: update the gauge before the early return so it is correct on
 		// the first reconcile instead of lagging one reconcile behind.
 		r.updateInstanceCountMetric(ctx)
@@ -652,6 +657,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		}
 		monitoring.StrimziSchemaRegistryDeploymentUpdateTotal.Inc()
 		logger.Info("Deployment updated after spec change", "Deployment.Name", instance.Name+deploySuffix, "Deployment.Namespace", instance.Namespace)
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "Schema Registry spec changed; Deployment rollout is in progress")
 		// F6: keep the gauge correct on the early-return path too.
 		r.updateInstanceCountMetric(ctx)
 		return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -665,6 +671,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		return result, err
 	}
 	if result.RequeueAfter > 0 {
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "Kafka credential or cluster CA rotation is rolling the Deployment")
 		return result, nil
 	}
 
@@ -679,6 +686,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		return result, err
 	}
 	if result.RequeueAfter > 0 {
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "REST API TLS certificate renewal is rolling the Deployment")
 		return result, nil
 	}
 
@@ -691,6 +699,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		return result, err
 	}
 	if result.RequeueAfter > 0 {
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "User-provided TLS secret rotation is rolling the Deployment")
 		return result, nil
 	}
 	// The Deployment's effective desired replica count: Spec.Replicas when
@@ -874,6 +883,33 @@ func (r *StrimziSchemaRegistryReconciler) setReconcileErrorStatus(
 	}
 	if updateErr != nil {
 		logger.Error(updateErr, "Failed to update CR status with the reconcile error")
+	}
+}
+
+// setProgressingStatus records Ready=False/Progressing on an early return that
+// starts or continues a Deployment rollout (spec change, secret rotation, TLS
+// renewal). Without it the CR keeps reporting the previous Ready condition
+// (possibly Ok) for at least one reconcile cycle while pods are being replaced,
+// so dashboards keyed on Ready see stale truth during the rollout window (M-4).
+func (r *StrimziSchemaRegistryReconciler) setProgressingStatus(ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
+	logger logr.Logger, message string) {
+	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+		Type:               "Ready",
+		Status:             metav1.ConditionFalse,
+		Reason:             "Progressing",
+		Message:            message,
+		ObservedGeneration: instance.Generation,
+	})
+	instance.Status.Status = "NotReady"
+	if equality.Semantic.DeepEqual(origStatus, &instance.Status) {
+		return
+	}
+	if err := r.Status().Update(ctx, instance); err != nil {
+		// Status lag must not fail reconciliation: the rollout itself already
+		// succeeded and the next pass will retry the status write.
+		logger.Error(err, "Failed to update CR status to Progressing")
 	}
 }
 
@@ -1881,12 +1917,19 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 
 	var renewReason string
 	if caChanged {
+		// CurrentCAKeyVersion is only meaningful when the key secret exists:
+		// logging caKeySecret.ResourceVersion on the key-missing path emitted
+		// an empty, confusing version (L-4).
+		keyVersion := ""
+		if keyFound {
+			keyVersion = caKeySecret.ResourceVersion
+		}
 		logger.Info("Cluster CA inputs rotated; renewing the REST API TLS certificate",
 			"ClusterCASecret", strimziClusterName+clusterCASuffix,
 			"RecordedCAVersion", tlsSecret.Annotations[CAVersionKey],
 			"CurrentCAVersion", caCertSecret.ResourceVersion,
 			"RecordedCAKeyVersion", tlsSecret.Annotations[caKeyVersionKey],
-			"CurrentCAKeyVersion", caKeySecret.ResourceVersion)
+			"CurrentCAKeyVersion", keyVersion)
 		renewReason = fmt.Sprintf("cluster CA cert/key inputs for %s changed", strimziClusterName)
 	} else if validationErr := validateManagedTLSSecret(tlsSecret); validationErr != nil {
 		// H-2: malformed or tampered managed material must be regenerated in

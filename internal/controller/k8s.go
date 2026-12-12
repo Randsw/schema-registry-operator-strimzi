@@ -1209,6 +1209,10 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaUserSecret(instance *strimzire
 	userSecret := &v1.Secret{}
 	err := r.Get(ctx, types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}, userSecret)
 	if err != nil {
+		if errors.IsNotFound(err) {
+			return nil, fmt.Errorf("KafkaUser credential secret %s/%s not found; waiting for Strimzi to provision it (a KafkaUser named after the StrimziSchemaRegistry must exist and be reconciled)",
+				instance.Namespace, instance.Name)
+		}
 		return nil, err
 	}
 	logger.V(1).Info("Client certification version", "Version", userSecret.ResourceVersion)
@@ -1225,6 +1229,10 @@ func (r *StrimziSchemaRegistryReconciler) getSASLUserSecret(
 ) (*v1.Secret, error) {
 	userSecret := &v1.Secret{}
 	if err := r.Get(ctx, types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}, userSecret); err != nil {
+		if errors.IsNotFound(err) {
+			return nil, fmt.Errorf("KafkaUser credential secret %s/%s not found; waiting for Strimzi to provision it (a KafkaUser named after the StrimziSchemaRegistry must exist and be reconciled)",
+				instance.Namespace, instance.Name)
+		}
 		return nil, err
 	}
 	logger.V(1).Info("SASL KafkaUser secret", "Version", userSecret.ResourceVersion, "ContentHash", secretDataHash(userSecret))
