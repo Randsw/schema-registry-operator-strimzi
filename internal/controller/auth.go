@@ -54,9 +54,21 @@ func resolveKafkaAuth(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegi
 		protocol = "SSL"
 	}
 
+	// A missing KafkaUser is a dependency-not-ready condition, not an
+	// authentication-type mismatch: Strimzi has simply not created the user
+	// yet (or the user forgot to apply it). Say so, and state the naming
+	// convention, so users do not debug the wrong thing (M-3/M-5).
+	userMissingError := func() error {
+		return fmt.Errorf("KafkaUser %s/%s not found; create it (it must be named exactly after the StrimziSchemaRegistry) or wait for Strimzi to reconcile it",
+			instance.Namespace, instance.Name)
+	}
+
 	switch protocol {
 	case "SSL":
-		if kafkaUser == nil || kafkaUser.Spec.Authentication == nil || kafkaUser.Spec.Authentication.Type != kafka.TLS_KAFKAUSERAUTHENTICATIONTYPE {
+		if kafkaUser == nil {
+			return kafkaAuth{}, userMissingError()
+		}
+		if kafkaUser.Spec.Authentication == nil || kafkaUser.Spec.Authentication.Type != kafka.TLS_KAFKAUSERAUTHENTICATIONTYPE {
 			return kafkaAuth{}, fmt.Errorf("security protocol %s requires a KafkaUser with tls authentication", protocol)
 		}
 		return kafkaAuth{
@@ -67,7 +79,10 @@ func resolveKafkaAuth(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegi
 			NeedsSASL:       false,
 		}, nil
 	case "SASL_SSL":
-		if kafkaUser == nil || kafkaUser.Spec.Authentication == nil || kafkaUser.Spec.Authentication.Type != kafka.SCRAM_SHA_512_KAFKAUSERAUTHENTICATIONTYPE {
+		if kafkaUser == nil {
+			return kafkaAuth{}, userMissingError()
+		}
+		if kafkaUser.Spec.Authentication == nil || kafkaUser.Spec.Authentication.Type != kafka.SCRAM_SHA_512_KAFKAUSERAUTHENTICATIONTYPE {
 			return kafkaAuth{}, fmt.Errorf("security protocol %s requires a KafkaUser with scram-sha-512 authentication", protocol)
 		}
 		return kafkaAuth{
@@ -79,7 +94,10 @@ func resolveKafkaAuth(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegi
 			SASLMechanism:   saslMechanismSCRAMSHA512,
 		}, nil
 	case "SASL_PLAINTEXT":
-		if kafkaUser == nil || kafkaUser.Spec.Authentication == nil || kafkaUser.Spec.Authentication.Type != kafka.SCRAM_SHA_512_KAFKAUSERAUTHENTICATIONTYPE {
+		if kafkaUser == nil {
+			return kafkaAuth{}, userMissingError()
+		}
+		if kafkaUser.Spec.Authentication == nil || kafkaUser.Spec.Authentication.Type != kafka.SCRAM_SHA_512_KAFKAUSERAUTHENTICATIONTYPE {
 			return kafkaAuth{}, fmt.Errorf("security protocol %s requires a KafkaUser with scram-sha-512 authentication", protocol)
 		}
 		return kafkaAuth{
