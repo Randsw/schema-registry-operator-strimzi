@@ -99,14 +99,38 @@ func TestValidateManagedStorageTopic(t *testing.T) {
 		name          string
 		topic         *kafka.KafkaTopic
 		wantErr       string
+		wantMessage   string
 		wantConfigErr bool
 	}{
 		{name: "no KafkaTopic means externally managed", wantErr: ""},
 		{name: "valid compact single-partition topic", topic: topic(1, 3, kafka.MapStringObject{"cleanup.policy": "compact", "min.insync.replicas": "2"})},
-		{name: "wrong partition count", topic: topic(2, 3, kafka.MapStringObject{"cleanup.policy": "compact"}), wantErr: "exactly one partition", wantConfigErr: true},
-		{name: "wrong cleanup policy", topic: topic(1, 3, kafka.MapStringObject{"cleanup.policy": "delete"}), wantErr: "cleanup.policy=compact", wantConfigErr: true},
-		{name: "too few replicas", topic: topic(1, 2, kafka.MapStringObject{"cleanup.policy": "compact"}), wantErr: "below spec.kafkastoretopicreplicationfactor", wantConfigErr: true},
-		{name: "invalid min.insync.replicas", topic: topic(1, 3, kafka.MapStringObject{"cleanup.policy": "compact", "min.insync.replicas": "4"}), wantErr: "invalid min.insync.replicas", wantConfigErr: true},
+		{
+			name: "wrong partition count", topic: topic(2, 3, kafka.MapStringObject{"cleanup.policy": "compact"}),
+			wantErr: "exactly one partition", wantConfigErr: true,
+			wantMessage: "KafkaTopic default/registry-schemas must have exactly one partition for Schema Registry storage, got 2",
+		},
+		{
+			name: "wrong cleanup policy", topic: topic(1, 3, kafka.MapStringObject{"cleanup.policy": "delete"}),
+			wantErr: "cleanup.policy=compact", wantConfigErr: true,
+			wantMessage: "KafkaTopic default/registry-schemas must set config.cleanup.policy=compact, got delete",
+		},
+		{
+			// A combined policy is not the same as compact: the delete half
+			// would eventually drop schema history records.
+			name: "combined compact,delete cleanup policy", topic: topic(1, 3, kafka.MapStringObject{"cleanup.policy": "compact,delete"}),
+			wantErr: "cleanup.policy=compact", wantConfigErr: true,
+			wantMessage: "KafkaTopic default/registry-schemas must set config.cleanup.policy=compact, got compact,delete",
+		},
+		{
+			name: "too few replicas", topic: topic(1, 2, kafka.MapStringObject{"cleanup.policy": "compact"}),
+			wantErr: "below spec.kafkastoretopicreplicationfactor", wantConfigErr: true,
+			wantMessage: "KafkaTopic default/registry-schemas has 2 replicas, below spec.kafkastoretopicreplicationfactor=3",
+		},
+		{
+			name: "invalid min.insync.replicas", topic: topic(1, 3, kafka.MapStringObject{"cleanup.policy": "compact", "min.insync.replicas": "4"}),
+			wantErr: "invalid min.insync.replicas", wantConfigErr: true,
+			wantMessage: "KafkaTopic default/registry-schemas has invalid min.insync.replicas=4 for 3 replicas",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,6 +152,9 @@ func TestValidateManagedStorageTopic(t *testing.T) {
 			}
 			if got := isStorageTopicConfigError(err); got != tc.wantConfigErr {
 				t.Errorf("isStorageTopicConfigError(%v) = %v, want %v", err, got, tc.wantConfigErr)
+			}
+			if tc.wantMessage != "" && err.Error() != tc.wantMessage {
+				t.Errorf("expected the full actionable message %q, got %q", tc.wantMessage, err.Error())
 			}
 		})
 	}
