@@ -31,6 +31,35 @@ spec:
             type: object
           spec:
             properties:
+              certificate:
+                properties:
+                  dnsNames:
+                    items:
+                      type: string
+                    maxItems: 32
+                    type: array
+                  duration:
+                    type: string
+                  issuerRef:
+                    properties:
+                      kind:
+                        default: Issuer
+                        enum:
+                        - Issuer
+                        - ClusterIssuer
+                        type: string
+                      name:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  renewBefore:
+                    type: string
+                required:
+                - issuerRef
+                type: object
               clientauth:
                 default: false
                 type: boolean
@@ -4064,6 +4093,16 @@ spec:
                 a secure self-contained peer identity and trust model is not implemented
                 yet'
               rule: '!(has(self.replicas) && self.replicas > 1 && self.securehttp)'
+            - fieldPath: .certificate
+              message: 'spec.certificate and spec.tlssecretname are mutually exclusive:
+                choose operator-managed cert-manager issuance or a user-provided TLS
+                secret'
+              rule: '!(has(self.certificate) && has(self.tlssecretname) && self.tlssecretname
+                != '''')'
+            - fieldPath: .certificate
+              message: 'spec.certificate requires spec.securehttp: cert-manager issues
+                the REST API serving certificate'
+              rule: '!has(self.certificate) || self.securehttp'
           status:
             properties:
               conditions:

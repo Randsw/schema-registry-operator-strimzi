@@ -27,12 +27,52 @@ import (
 
 // StrimziSchemaRegistrySpec defines the desired state of StrimziSchemaRegistry
 //
+// CertificateIssuerRef references the cert-manager issuer that signs the REST
+// API serving certificate.
+type CertificateIssuerRef struct {
+	// Name of the Issuer or ClusterIssuer.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+
+	// Kind of issuerRef: Issuer (namespaced) or ClusterIssuer.
+	// +kubebuilder:default="Issuer"
+	// +kubebuilder:validation:Enum=Issuer;ClusterIssuer
+	Kind string `json:"kind,omitempty"`
+}
+
+// CertificateConfig asks the operator to manage a cert-manager Certificate for
+// the Schema Registry REST API. The issued secret is converted to JKS by the
+// existing PEM pipeline and pods roll on renewal.
+type CertificateConfig struct {
+	// IssuerRef selects the cert-manager issuer.
+	IssuerRef CertificateIssuerRef `json:"issuerRef"`
+
+	// Duration is the requested certificate lifetime (Go duration string,
+	// e.g. "2160h"). cert-manager defaults apply when unset.
+	// +optional
+	Duration *metav1.Duration `json:"duration,omitempty"`
+
+	// RenewBefore is how long before expiry cert-manager renews the
+	// certificate (Go duration string, e.g. "720h").
+	// +optional
+	RenewBefore *metav1.Duration `json:"renewBefore,omitempty"`
+
+	// DNSNames adds extra SANs to the operator's defaults (<name>,
+	// <name>.<namespace>, <name>.<namespace>.svc and the cluster-local FQDN).
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	DNSNames []string `json:"dnsNames,omitempty"`
+}
+
 // Cross-field invariants are enforced at admission time by the CEL validation
 // rules below, so invalid combinations are rejected by the API server when
 // the resource is applied. The controller re-checks the same invariants as
 // defense-in-depth (e.g. for CRDs served without these rules).
 // +kubebuilder:validation:XValidation:rule="!has(self.clientauth) || !self.clientauth || self.securehttp",message="spec.clientauth requires spec.securehttp: client authentication (mTLS) is only supported over HTTPS",fieldPath=".clientauth"
 // +kubebuilder:validation:XValidation:rule="!(has(self.replicas) && self.replicas > 1 && self.securehttp)",message="spec.replicas > 1 with spec.securehttp is temporarily unsupported: a secure self-contained peer identity and trust model is not implemented yet",fieldPath=".replicas"
+// +kubebuilder:validation:XValidation:rule="!(has(self.certificate) && has(self.tlssecretname) && self.tlssecretname != ”)",message="spec.certificate and spec.tlssecretname are mutually exclusive: choose operator-managed cert-manager issuance or a user-provided TLS secret",fieldPath=".certificate"
+// +kubebuilder:validation:XValidation:rule="!has(self.certificate) || self.securehttp",message="spec.certificate requires spec.securehttp: cert-manager issues the REST API serving certificate",fieldPath=".certificate"
 type StrimziSchemaRegistrySpec struct {
 	// Listener name for Kafka cluster (defaults to "tls")
 	// +kubebuilder:default="tls"
@@ -101,8 +141,20 @@ type StrimziSchemaRegistrySpec struct {
 	// +optional
 	TLSSecretName string `json:"tlssecretname,omitempty"`
 
-	// KeystoreType selects the keystore format of the user-provided TLS secret
-	// (spec.tlssecretname). Valid values: JKS (the default, including when
+	// Certificate asks the operator to manage a cert-manager Certificate for
+	// the REST API instead of the Strimzi-CA-signed <name>-tls secret or a
+	// user-provided TLS secret. The certificate is named after the CR, its
+	// secret is <name>-cm-tls, and the standard PEM ingestion pipeline
+	// converts it to a JKS keystore and rolls pods on renewal.
+	//
+	// Mutually exclusive with spec.tlssecretname; requires securehttp=true.
+	// cert-manager must be installed. If the Certificate is not Ready the CR
+	// reports Ready=False/CertificateNotReady; if the cert-manager CRD is
+	// absent it reports Ready=False/CertManagerUnavailable.
+	// +optional
+	Certificate *CertificateConfig `json:"certificate,omitempty"`
+
+	// KeystoreType selects the keystore format of the user-provided TLS secret	// (spec.tlssecretname). Valid values: JKS (the default, including when
 	// unset) and PKCS12. With PKCS12 the secret must carry the keystore under
 	// the tls-keystore.p12 key; with JKS under tls-keystore.jks. The field has
 	// no effect for standard kubernetes.io/tls (PEM) secrets, which are always

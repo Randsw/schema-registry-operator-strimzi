@@ -117,7 +117,13 @@ affinity: {}
 rbac:
   namespaceScoped: false
 
-# RBAC Configuration for operator
+# RBAC Configuration for operator.
+#
+# The manager role includes get/list/watch/create/update/delete on
+# cert-manager.io Certificates for the optional spec.certificate block. The
+# chart does NOT bundle or install cert-manager; install it separately (for
+# example with its own Helm chart) when you use spec.certificate. Remove that
+# rule if your platform forbids granting the operator this access.
 cluster_roles:
   - enabled: true
     cluster_role_binding: true
@@ -195,6 +201,17 @@ cluster_roles:
         verbs:
         - get
         - list
+        - watch
+      - apiGroups:
+        - cert-manager.io
+        resources:
+        - certificates
+        verbs:
+        - create
+        - delete
+        - get
+        - list
+        - update
         - watch
       - apiGroups:
         - ""
