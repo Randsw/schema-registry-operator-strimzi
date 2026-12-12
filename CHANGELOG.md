@@ -1,3 +1,13 @@
+## [1.22.0](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.21.6...1.22.0) (2026-12-12)
+
+### 🧪 Tests
+
+* phase 3 — suite expansion ([#374](https://github.com/Randsw/schema-registry-operator-strimzi/issues/374)) ([bab0e63](https://github.com/Randsw/schema-registry-operator-strimzi/commit/bab0e63c8b6dbf7bf562aa7ef0b54cdd59dc1626))
+
+### 🚀 Features
+
+* phase 4 — cert-manager integration ([#375](https://github.com/Randsw/schema-registry-operator-strimzi/issues/375)) ([3176989](https://github.com/Randsw/schema-registry-operator-strimzi/commit/3176989471871d831e4c986d616dfda662a256a7))
+
 ## [1.21.6](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.21.5...1.21.6) (2026-12-12)
 
 ### 🛠 Fixes
