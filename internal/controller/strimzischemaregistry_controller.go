@@ -1627,6 +1627,11 @@ func (r *StrimziSchemaRegistryReconciler) mapStrimziResourceToRequests(ctx conte
 	return requests
 }
 
+// tlsSecretNameFieldIndex is the cache index on spec.tlssecretname. It turns
+// the Secret name-path lookup from a namespace-wide List into a keyed cache
+// lookup, so cluster-wide Secret churn does not cost O(CRs) per event (M-7).
+const tlsSecretNameFieldIndex = "spec.tlssecretname"
+
 // mapSecretToRequests enqueues reconcile requests for the StrimziSchemaRegistry
 // CRs affected by a Secret event. Two matching paths:
 //  1. Label fast-path (unchanged): secrets carrying the strimzi.io/cluster
@@ -1722,13 +1727,17 @@ func (r *StrimziSchemaRegistryReconciler) mapSecretToRequests(ctx context.Contex
 	}
 
 	// Name path: user-provided REST API TLS secrets referenced via
-	// spec.tlssecretname. Namespace-scoped so unrelated secrets only pay the
-	// cost of listing the (typically few) CRs in their own namespace. Skipped
-	// entirely for cluster CA cert secrets, which can only match via the
-	// label path (B11).
+	// spec.tlssecretname. The cache index on spec.tlssecretname keeps this a
+	// keyed lookup instead of listing every CR in the namespace, so busy
+	// clusters with heavy Secret churn (cert-manager, external-secrets) do
+	// not pay O(CRs) per event (M-7). Skipped entirely for cluster CA cert
+	// secrets, which can only match via the label path (B11).
 	if !isClusterCA {
 		tlsReferencing := &strimziregistryoperatorv1beta1.StrimziSchemaRegistryList{}
-		if err := r.List(ctx, tlsReferencing, client.InNamespace(obj.GetNamespace())); err != nil {
+		if err := r.List(ctx, tlsReferencing,
+			client.InNamespace(obj.GetNamespace()),
+			client.MatchingFields{tlsSecretNameFieldIndex: obj.GetName()},
+		); err != nil {
 			log.FromContext(ctx).Error(err, "Failed to list StrimziSchemaRegistry CRs for the Secret name watch path")
 		} else {
 			for i := range tlsReferencing.Items {
@@ -1805,6 +1814,19 @@ func secretWatchPredicate() predicate.Funcs {
 // secretWatchPredicate so operator-issued Create/Update events stay
 // suppressed while deletions of operator-managed secrets are observed.
 func (r *StrimziSchemaRegistryReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	// Index spec.tlssecretname so a Secret event resolves its referencing CRs
+	// with a keyed cache lookup instead of a namespace-wide List (M-7).
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(),
+		&strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}, tlsSecretNameFieldIndex,
+		func(obj client.Object) []string {
+			cr, ok := obj.(*strimziregistryoperatorv1beta1.StrimziSchemaRegistry)
+			if !ok || cr.Spec.TLSSecretName == "" {
+				return nil
+			}
+			return []string{cr.Spec.TLSSecretName}
+		}); err != nil {
+		return fmt.Errorf("failed to index StrimziSchemaRegistry by %s: %w", tlsSecretNameFieldIndex, err)
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}).
 		Watches(

@@ -485,8 +485,8 @@ func TestMapSecretToRequests(t *testing.T) {
 	srLabeled.Name = "sr-labeled"
 	srLabeled.Labels = map[string]string{"strimzi.io/cluster": "kafka-cluster"}
 
-	client := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(srName, srUserTLS, srOther, srLabeled).
+	client := withTLSSecretNameIndex(fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(srName, srUserTLS, srOther, srLabeled)).
 		Build()
 	reconciler := &StrimziSchemaRegistryReconciler{Client: client, Scheme: scheme}
 	ctx := context.Background()
@@ -600,8 +600,8 @@ func TestMapSecretToRequests(t *testing.T) {
 
 	newCountingReconciler := func(t *testing.T, listCalls *int, objs ...crclient.Object) *StrimziSchemaRegistryReconciler {
 		t.Helper()
-		c := fake.NewClientBuilder().WithScheme(scheme).
-			WithObjects(objs...).
+		c := withTLSSecretNameIndex(fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(objs...)).
 			WithInterceptorFuncs(interceptor.Funcs{
 				List: func(ctx context.Context, cl crclient.WithWatch, list crclient.ObjectList, opts ...crclient.ListOption) error {
 					*listCalls++
@@ -1944,4 +1944,18 @@ func TestHandleUserTLSSecretRotationPEM_LegacyMountMigration(t *testing.T) {
 	if result.RequeueAfter != 0 {
 		t.Errorf("expected no requeue once the migration is complete, got %v", result.RequeueAfter)
 	}
+}
+
+// withTLSSecretNameIndex registers the production spec.tlssecretname cache
+// index on a fake client builder so mapSecretToRequests can resolve the name
+// path in unit tests exactly as the manager's cache does.
+func withTLSSecretNameIndex(builder *fake.ClientBuilder) *fake.ClientBuilder {
+	return builder.WithIndex(&strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}, tlsSecretNameFieldIndex,
+		func(obj crclient.Object) []string {
+			cr, ok := obj.(*strimziregistryoperatorv1beta1.StrimziSchemaRegistry)
+			if !ok || cr.Spec.TLSSecretName == "" {
+				return nil
+			}
+			return []string{cr.Spec.TLSSecretName}
+		})
 }
