@@ -86,7 +86,7 @@ jobs:
       - name: Test (filtered coverage gate)
         # `make test` runs the unit/envtest suite, strips generated code and
         # main() from cover.out (hack/coverage-filter.sh), then fails when the
-        # filtered project coverage drops below COVERAGE_THRESHOLD (84.0%,
+        # filtered project coverage drops below COVERAGE_THRESHOLD (85.0%,
         # defined in the Makefile). This makes the coverage gate run on every
         # pull request and push to main.
         run: make test
@@ -105,6 +105,23 @@ jobs:
           fetch-depth: 1
       - name: Run race tests
         run: make test-race
+    Stress:
+      # The ginkgo repeat run exposes ordering/state-leakage bugs that a single
+      # pass misses (audit Phase 3 P3.5). It is cheap enough for every merge
+      # candidate.
+      needs: Lint
+      runs-on: ubuntu-latest
+      steps:
+      - name: set up go ${{env.GO_VERSION}}
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{env.GO_VERSION}}
+      - name: Check out code into the Go module directory
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - name: Run stress tests
+        run: make test-stress
     Lint:
       # A semantic-release commit ("chore(release): x.y.z") pushed to main or
       # develop must not re-run this workflow: the tag it creates triggers the
@@ -212,6 +229,7 @@ jobs:
           env:
             E2E_SECURITY_PROTOCOL: ${{ matrix.security-protocol }}
             E2E_LISTENER: ${{ matrix.listener }}
+            E2E_HELM_UPGRADE: "true"
           # The suite runs every scenario serially against one cluster and now
           # includes a real CA key rotation that rolls the Kafka brokers, so the
           # Go default 10m test binary timeout is too short. The job-level
