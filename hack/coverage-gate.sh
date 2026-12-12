@@ -13,12 +13,27 @@
 # separators or output-format changes.
 #
 # Usage: hack/coverage-gate.sh [coverprofile] [threshold-percent]
+#        hack/coverage-gate.sh --package <path-substring> [coverprofile] [threshold-percent]
 #   e.g. hack/coverage-gate.sh cover.out 84.0
+#        hack/coverage-gate.sh --package internal/controller cover.out 85.0
+#
+# --package restricts the computation to packages whose import path contains
+# the given substring, allowing per-package floors on top of the project gate.
 #
 # Exit status: 0 when coverage meets or exceeds the threshold; 1 when it is
 # below the threshold or the input is invalid.
 
 set -eu
+
+package_filter=""
+if [ "${1:-}" = "--package" ]; then
+	if [ $# -lt 3 ]; then
+		echo "coverage-gate: --package requires a path substring and a profile" >&2
+		exit 1
+	fi
+	package_filter=$2
+	shift 2
+fi
 
 profile=${1:-cover.out}
 threshold=${2:-84.0}
@@ -51,7 +66,7 @@ threshold_bp=$(awk -v t="$threshold" 'BEGIN {
 # field 3 the execution count; a zero execution count means the block was
 # never covered. Emit:
 #   <total-statements> <covered-statements> <coverage-basis-points>
-stats=$(awk '
+stats=$(awk -v filter="$package_filter" '
 	NR == 1 {
 		if ($1 != "mode:" || ($2 != "set" && $2 != "count" && $2 != "atomic")) {
 			print "coverage-gate: invalid profile header: " $0 > "/dev/stderr"
@@ -61,6 +76,9 @@ stats=$(awk '
 	}
 	{
 		if (NF < 3) {
+			next
+		}
+		if (filter != "" && index($1, filter) == 0) {
 			next
 		}
 		stmts = $2 + 0
@@ -90,11 +108,16 @@ fmt_pct() {
 }
 
 # Exact rational comparison: covered/total >= threshold_bp/10000.
+scope="filtered project coverage"
+if [ -n "$package_filter" ]; then
+	scope="package coverage ($package_filter)"
+fi
+
 if [ $((covered * 10000)) -ge $((threshold_bp * total)) ]; then
-	echo "coverage-gate: filtered project coverage $(fmt_pct "$actual_bp")% ($covered/$total statements) meets the $(fmt_pct "$threshold_bp")% threshold"
+	echo "coverage-gate: $scope $(fmt_pct "$actual_bp")% ($covered/$total statements) meets the $(fmt_pct "$threshold_bp")% threshold"
 	exit 0
 fi
 
-echo "coverage-gate: filtered project coverage $(fmt_pct "$actual_bp")% ($covered/$total statements) is BELOW the $(fmt_pct "$threshold_bp")% threshold" >&2
+echo "coverage-gate: $scope $(fmt_pct "$actual_bp")% ($covered/$total statements) is BELOW the $(fmt_pct "$threshold_bp")% threshold" >&2
 echo "coverage-gate: add tests or lower COVERAGE_THRESHOLD deliberately (see Phase 5 of plans/test-suite-audit-and-optimization-plan.md)" >&2
 exit 1

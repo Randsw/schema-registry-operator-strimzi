@@ -100,6 +100,23 @@ var _ = Describe("StrimziSchemaRegistry e2e scenario", Ordered, Serial, func() {
 		waitForDeploymentRollout(ctx, readyTimeout)
 
 		verifyRoundTrip(ca, nil)
+
+		// Post-rollout functional smoke (audit §3): Ready only reflects
+		// Deployment replica counts, so prove the JVM is actually serving the
+		// REST API by reading the registry mode.
+		By("post-rollout serving smoke: GET /mode returns READWRITE")
+		withRegistryClient(ca, nil, func(client *registryClient) {
+			Eventually(func() error {
+				mode, err := client.getMode()
+				if err != nil {
+					return err
+				}
+				if mode != "READWRITE" {
+					return fmt.Errorf("registry mode is %q, want READWRITE", mode)
+				}
+				return nil
+			}, 60*time.Second, 2*time.Second).Should(Succeed())
+		})
 	})
 
 	It("rejects clientauth without securehttp", func() {

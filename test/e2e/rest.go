@@ -141,6 +141,26 @@ func (c *registryClient) getSchemaByID(id int) (string, error) {
 	return result.Schema, nil
 }
 
+// getMode returns the registry mode (e.g. "READWRITE", "READONLY"). A
+// successful call proves the JVM is functionally serving, not just holding the
+// TCP port open.
+func (c *registryClient) getMode() (string, error) {
+	status, data, err := c.do(http.MethodGet, "/mode", nil)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusOK {
+		return "", fmt.Errorf("GET /mode returned %d: %s", status, data)
+	}
+	var result struct {
+		Mode string `json:"mode"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return "", err
+	}
+	return result.Mode, nil
+}
+
 // getGlobalConfig returns the global compatibility level (e.g. "FORWARD").
 func (c *registryClient) getGlobalConfig() (string, error) {
 	status, data, err := c.do(http.MethodGet, "/config", nil)

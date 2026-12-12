@@ -4866,6 +4866,49 @@ func TestGCOrphanedSecrets(t *testing.T) {
 			t.Fatalf("expected the reconcile of the deleted owner to return cleanly, got: %v", err)
 		}
 	})
+
+	t.Run("same-name owner with a different UID is an orphan of a recreated CR", func(t *testing.T) {
+		// The CR was deleted and recreated with the same name but a new UID.
+		// The old secret still carries the old UID, so it must be collected;
+		// otherwise stale TLS material survives the recreation.
+		recreated := controlledSecret("test-sr-jks", "test-sr")
+		recreated.OwnerReferences[0].UID = "old-uid"
+		c := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(inst, recreated).
+			Build()
+		r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
+		r.gcOrphanedSecrets(context.Background(), inst, logr.Logger{})
+		if exists(t, c, "test-sr-jks") {
+			t.Error("expected a same-name secret with a different owner UID to be garbage-collected")
+		}
+	})
+
+	t.Run("orphans in another namespace are outside the GC scope", func(t *testing.T) {
+		foreign := controlledSecret("gone-sr-jks", "gone-sr")
+		foreign.Namespace = "other-namespace"
+		c := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(inst, foreign).
+			Build()
+		r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
+		r.gcOrphanedSecrets(context.Background(), inst, logr.Logger{})
+		if !existsInNamespace(t, c, "other-namespace", "gone-sr-jks") {
+			t.Error("expected an orphan in another namespace to be left untouched")
+		}
+	})
+}
+
+// existsInNamespace reports whether the named Secret exists in namespace.
+func existsInNamespace(t *testing.T, c client.Client, namespace, name string) bool {
+	t.Helper()
+	err := c.Get(context.Background(), types.NamespacedName{Name: name, Namespace: namespace}, &corev1.Secret{})
+	if err == nil {
+		return true
+	}
+	if client.IgnoreNotFound(err) == nil {
+		return false
+	}
+	t.Fatalf("failed to get secret %s/%s: %v", namespace, name, err)
+	return false
 }
 
 // TestGCOrphanedSecretsOwnerGetError covers the owner-lookup failure during

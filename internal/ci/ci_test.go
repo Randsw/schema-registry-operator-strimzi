@@ -24,6 +24,7 @@ package ci
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -700,5 +701,44 @@ func TestE2EDiagnosticsReferenceCurrentOperatorDeploymentName(t *testing.T) {
 	}
 	if !strings.Contains(content, "deployment/ssr-operator") {
 		t.Error("test-release.yaml diagnostics must log the operator deployment via its fullname-derived name (deployment/ssr-operator for the e2e release name)")
+	}
+}
+
+// TestCoverageGatePackageFilter guards the per-package mode of
+// hack/coverage-gate.sh: --package must compute coverage only from the
+// matching import paths, so the controller and certProcessor floors cannot be
+// satisfied by unrelated packages.
+func TestCoverageGatePackageFilter(t *testing.T) {
+	script := filepath.Join(repoRoot(t), "hack", "coverage-gate.sh")
+	profile := filepath.Join(t.TempDir(), "cover.out")
+	content := "mode: set\n" +
+		"github.com/example/foo/a.go:1.1,1.2 1 1\n" +
+		"github.com/example/foo/a.go:2.1,2.2 1 0\n" +
+		"github.com/example/bar/b.go:1.1,1.2 4 1\n"
+	if err := os.WriteFile(profile, []byte(content), 0o600); err != nil {
+		t.Fatalf("failed to write the profile: %v", err)
+	}
+
+	run := func(args ...string) (bool, string) {
+		t.Helper()
+		cmd := exec.Command("sh", append([]string{script}, args...)...)
+		out, err := cmd.CombinedOutput()
+		return err == nil, string(out)
+	}
+
+	if ok, out := run("--package", "/foo/", profile, "50"); !ok {
+		t.Errorf("expected /foo/ at 50%% to pass:\n%s", out)
+	} else if !strings.Contains(out, "package coverage (/foo/)") {
+		t.Errorf("expected the package-scoped label, got:\n%s", out)
+	}
+
+	if ok, out := run("--package", "/foo/", profile, "80"); ok {
+		t.Errorf("expected /foo/ at 80%% to fail:\n%s", out)
+	}
+
+	// /bar/ has 4/4 covered statements, so the project-level 50% threshold
+	// would pass; the package filter must use only its own statements.
+	if ok, out := run("--package", "/missing/", profile, "50"); ok {
+		t.Errorf("expected an empty package filter match to fail:\n%s", out)
 	}
 }
