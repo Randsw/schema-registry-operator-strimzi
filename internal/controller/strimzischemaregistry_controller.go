@@ -307,7 +307,11 @@ func preBuiltKeystoreMaterialError(secretName string, secret *v1.Secret, keystor
 	return ""
 }
 
-// +kubebuilder:rbac:groups=strimziregistryoperator.randsw.code,resources=strimzischemaregistries,verbs=get;list;watch;create;update;patch;delete
+// The operator never creates, patches or deletes StrimziSchemaRegistry CRs: it
+// only reads them, removes legacy finalizers via Update, and writes status.
+// grant exactly those verbs so a compromised operator pod cannot delete or
+// mutate every CR in the cluster (H-2).
+// +kubebuilder:rbac:groups=strimziregistryoperator.randsw.code,resources=strimzischemaregistries,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=strimziregistryoperator.randsw.code,resources=strimzischemaregistries/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=strimziregistryoperator.randsw.code,resources=strimzischemaregistries/finalizers,verbs=update
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;delete

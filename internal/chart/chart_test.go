@@ -934,6 +934,84 @@ func TestGeneratedRBACOmitsUnusedPatchVerbs(t *testing.T) {
 	}
 }
 
+// TestGeneratedRBACRestrictsOwnCRVerbs guards the least-privilege contract
+// (audit H-2): the operator only reads StrimziSchemaRegistry CRs, removes
+// legacy finalizers via Update and writes status. It never creates, patches or
+// deletes a CR, so those verbs must not be granted — a compromised operator pod
+// holding delete on strimzischemaregistries could wipe every registry in the
+// cluster and cascade the deletion to all owned Deployments/Services.
+// Both the generated role and the chart source are checked so the guard runs
+// even where helm is unavailable (TestChartManagerRoleMatchesGeneratedRBAC
+// still enforces full parity when it can render).
+func TestGeneratedRBACRestrictsOwnCRVerbs(t *testing.T) {
+	allowed := map[string]bool{"get": true, "list": true, "watch": true, "update": true}
+
+	checkRules := func(t *testing.T, source string, rules []struct {
+		APIGroups []string `yaml:"apiGroups" json:"apiGroups"`
+		Resources []string `yaml:"resources" json:"resources"`
+		Verbs     []string `yaml:"verbs" json:"verbs"`
+	}) {
+		t.Helper()
+		found := false
+		for _, rule := range rules {
+			if !slices.Contains(rule.APIGroups, "strimziregistryoperator.randsw.code") ||
+				!slices.Contains(rule.Resources, "strimzischemaregistries") {
+				continue
+			}
+			found = true
+			for _, verb := range rule.Verbs {
+				if !allowed[verb] {
+					t.Errorf("%s grants %q on strimzischemaregistries; allowed verbs are get/list/watch/update (finalizer removal and status writes)", source, verb)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s has no rule for strimzischemaregistries", source)
+		}
+	}
+
+	genData, err := os.ReadFile(filepath.Join(repoRoot(t), "config", "rbac", "role.yaml"))
+	if err != nil {
+		t.Fatalf("failed to read config/rbac/role.yaml: %v", err)
+	}
+	var generated struct {
+		Rules []struct {
+			APIGroups []string `yaml:"apiGroups" json:"apiGroups"`
+			Resources []string `yaml:"resources" json:"resources"`
+			Verbs     []string `yaml:"verbs" json:"verbs"`
+		} `yaml:"rules"`
+	}
+	if err := sigsyaml.Unmarshal(genData, &generated); err != nil {
+		t.Fatalf("failed to parse config/rbac/role.yaml: %v", err)
+	}
+	checkRules(t, "config/rbac/role.yaml", generated.Rules)
+
+	valuesData, err := os.ReadFile(filepath.Join(chartDir(t), "values.yaml"))
+	if err != nil {
+		t.Fatalf("failed to read values.yaml: %v", err)
+	}
+	var values struct {
+		ClusterRoles []struct {
+			Name  string `json:"name"`
+			Rules []struct {
+				APIGroups []string `yaml:"apiGroups" json:"apiGroups"`
+				Resources []string `yaml:"resources" json:"resources"`
+				Verbs     []string `yaml:"verbs" json:"verbs"`
+			} `json:"rules"`
+		} `json:"cluster_roles"`
+	}
+	if err := sigsyaml.Unmarshal(valuesData, &values); err != nil {
+		t.Fatalf("failed to parse values.yaml: %v", err)
+	}
+	for _, role := range values.ClusterRoles {
+		if role.Name == "manager-role" {
+			checkRules(t, "helm-chart/ssr-operator/values.yaml (manager-role)", role.Rules)
+			return
+		}
+	}
+	t.Fatal("values.yaml cluster_roles has no manager-role entry")
+}
+
 // metaName returns the metadata.name of a rendered object.
 func metaName(t *testing.T, doc map[string]any) string {
 	t.Helper()
