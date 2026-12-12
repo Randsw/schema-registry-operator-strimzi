@@ -357,12 +357,14 @@ func assertRoundTrip(client *registryClient) {
 	// 5xx (error code 50003, "forwarding register schema request to the
 	// leader"). Retry the initial read and the first write before the
 	// strict round-trip assertions; re-registering the same schema is
-	// idempotent (identical schemas get the same ID).
+	// idempotent (identical schemas get the same ID). The window is generous
+	// because a real cluster-CA rotation restarts the brokers and the
+	// registry JVM can take longer than a minute to answer its first write.
 	By("listing subjects (warm-up retry)")
 	Eventually(func() error {
 		_, err := client.listSubjects()
 		return err
-	}, 60*time.Second, 2*time.Second).Should(Succeed(),
+	}, 120*time.Second, 2*time.Second).Should(Succeed(),
 		"the first REST call kept failing after the warm-up window")
 
 	By("registering an Avro schema (warm-up retry)")
@@ -373,7 +375,7 @@ func assertRoundTrip(client *registryClient) {
 			schemaID = id
 		}
 		return err
-	}, 60*time.Second, 2*time.Second).Should(Succeed(),
+	}, 120*time.Second, 2*time.Second).Should(Succeed(),
 		"the first schema registration kept failing after the warm-up window")
 	Expect(schemaID).To(BeNumerically(">", 0))
 
