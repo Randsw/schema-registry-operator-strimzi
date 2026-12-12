@@ -1,3 +1,14 @@
+## [1.21.5](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.21.4...1.21.5) (2026-12-12)
+
+### 🧪 Tests
+
+* **phase-5:** harden CI and expand regression coverage ([#370](https://github.com/Randsw/schema-registry-operator-strimzi/issues/370)) ([ea51c45](https://github.com/Randsw/schema-registry-operator-strimzi/commit/ea51c4597b2a8c86c5a231a3bd03af23adf2ba98))
+* **phase-5b:** deferred e2e matrix additions ([#371](https://github.com/Randsw/schema-registry-operator-strimzi/issues/371)) ([d0cc634](https://github.com/Randsw/schema-registry-operator-strimzi/commit/d0cc6342bf059ddaf1774936668f8f9fa580607a))
+
+### 🛠 Fixes
+
+* phase 1 — correctness, security & diagnosability ([#372](https://github.com/Randsw/schema-registry-operator-strimzi/issues/372)) ([bfad1bc](https://github.com/Randsw/schema-registry-operator-strimzi/commit/bfad1bcc820f4befd47418e1026fb42195af1617))
+
 ## [1.21.4](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.21.3...1.21.4) (2026-12-10)
 
 ### 🛠 Fixes
