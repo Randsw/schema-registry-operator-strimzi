@@ -98,6 +98,12 @@ func failStatusUpdates(injected error) interceptor.Funcs {
 			}
 			return c.SubResource(subResourceName).Update(ctx, obj, opts...)
 		},
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if subResourceName == "status" {
+				return injected
+			}
+			return c.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
+		},
 	}
 }
 
