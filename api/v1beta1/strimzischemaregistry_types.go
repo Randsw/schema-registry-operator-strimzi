@@ -71,7 +71,7 @@ type CertificateConfig struct {
 // defense-in-depth (e.g. for CRDs served without these rules).
 // +kubebuilder:validation:XValidation:rule="!has(self.clientauth) || !self.clientauth || self.securehttp",message="spec.clientauth requires spec.securehttp: client authentication (mTLS) is only supported over HTTPS",fieldPath=".clientauth"
 // +kubebuilder:validation:XValidation:rule="!(has(self.replicas) && self.replicas > 1 && self.securehttp)",message="spec.replicas > 1 with spec.securehttp is temporarily unsupported: a secure self-contained peer identity and trust model is not implemented yet",fieldPath=".replicas"
-// +kubebuilder:validation:XValidation:rule="!(has(self.certificate) && has(self.tlssecretname) && self.tlssecretname != ”)",message="spec.certificate and spec.tlssecretname are mutually exclusive: choose operator-managed cert-manager issuance or a user-provided TLS secret",fieldPath=".certificate"
+// +kubebuilder:validation:XValidation:rule="!(has(self.certificate) && has(self.tlssecretname) && self.tlssecretname.size() > 0)",message="spec.certificate and spec.tlssecretname are mutually exclusive: choose operator-managed cert-manager issuance or a user-provided TLS secret",fieldPath=".certificate"
 // +kubebuilder:validation:XValidation:rule="!has(self.certificate) || self.securehttp",message="spec.certificate requires spec.securehttp: cert-manager issues the REST API serving certificate",fieldPath=".certificate"
 type StrimziSchemaRegistrySpec struct {
 	// Listener name for Kafka cluster (defaults to "tls")

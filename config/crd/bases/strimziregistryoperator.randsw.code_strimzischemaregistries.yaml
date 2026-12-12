@@ -4097,8 +4097,8 @@ spec:
               message: 'spec.certificate and spec.tlssecretname are mutually exclusive:
                 choose operator-managed cert-manager issuance or a user-provided TLS
                 secret'
-              rule: '!(has(self.certificate) && has(self.tlssecretname) && self.tlssecretname
-                != '''')'
+              rule: '!(has(self.certificate) && has(self.tlssecretname) && self.tlssecretname.size()
+                > 0)'
             - fieldPath: .certificate
               message: 'spec.certificate requires spec.securehttp: cert-manager issues
                 the REST API serving certificate'

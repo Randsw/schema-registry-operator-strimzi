@@ -434,3 +434,119 @@ func TestCertManagerHelpers(t *testing.T) {
 		t.Error("expected malformed status conditions to be treated as not Ready")
 	}
 }
+
+func TestCertificateValidationError(t *testing.T) {
+	inst := newCertManagerInstance()
+	if msg := certificateValidationError(inst); msg != "" {
+		t.Errorf("expected a valid certificate block, got %q", msg)
+	}
+
+	withTLS := newCertManagerInstance()
+	withTLS.Spec.TLSSecretName = "user-tls"
+	if msg := certificateValidationError(withTLS); !strings.Contains(msg, "mutually exclusive") {
+		t.Errorf("expected the mutual-exclusion message, got %q", msg)
+	}
+
+	noHTTP := newCertManagerInstance()
+	noHTTP.Spec.SecureHTTP = false
+	if msg := certificateValidationError(noHTTP); !strings.Contains(msg, "requires spec.securehttp") {
+		t.Errorf("expected the securehttp message, got %q", msg)
+	}
+
+	longName := newCertManagerInstance()
+	longName.Name = strings.Repeat("a", 250)
+	if msg := certificateValidationError(longName); !strings.Contains(msg, "253-character") {
+		t.Errorf("expected the object-name limit message, got %q", msg)
+	}
+
+	plain := newTestInstance()
+	if msg := certificateValidationError(plain); msg != "" {
+		t.Errorf("expected no message without spec.certificate, got %q", msg)
+	}
+}
+
+func TestDesiredCertificateSkipsEmptyAndDuplicateDNSNames(t *testing.T) {
+	inst := newCertManagerInstance()
+	inst.Spec.Certificate.DNSNames = []string{"", inst.Name, "extra.example.com"}
+	cert, err := desiredCertificate(inst)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	spec, _, _ := unstructured.NestedMap(cert.Object, "spec")
+	dns, _ := spec["dnsNames"].([]interface{})
+	if len(dns) != 5 {
+		t.Errorf("expected the four default SANs plus one extra, got %v", dns)
+	}
+	for _, name := range dns {
+		if name == "" {
+			t.Errorf("expected empty DNS entries to be skipped, got %v", dns)
+		}
+	}
+
+	malformed := &unstructured.Unstructured{Object: map[string]interface{}{
+		"status": map[string]interface{}{"conditions": []interface{}{"not-a-map", map[string]interface{}{
+			"type": "Ready", "status": "False",
+		}}},
+	}}
+	if certificateIsReady(malformed) {
+		t.Error("expected a non-Ready condition list to be treated as not Ready")
+	}
+}
+
+func TestReconcileCertificateUpdateError(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = strimziregistryoperatorv1beta1.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+	inst := newCertManagerInstance()
+
+	desired, err := desiredCertificate(inst)
+	if err != nil {
+		t.Fatalf("failed to render the Certificate: %v", err)
+	}
+	if err := ctrl.SetControllerReference(inst, desired, scheme); err != nil {
+		t.Fatalf("failed to set the owner reference: %v", err)
+	}
+	spec, _, _ := unstructured.NestedMap(desired.Object, "spec")
+	spec["dnsNames"] = []interface{}{"stale.example.com"}
+	_ = unstructured.SetNestedMap(desired.Object, spec, "spec")
+
+	injected := errors.New("injected certificate update failure")
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(desired).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				if _, ok := obj.(*unstructured.Unstructured); ok {
+					return injected
+				}
+				return cl.Update(ctx, obj, opts...)
+			},
+		}).
+		Build()
+	r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
+	if _, err := r.reconcileCertificate(context.Background(), inst, logr.Logger{}); !errors.Is(err, injected) {
+		t.Errorf("expected the injected update error, got %v", err)
+	}
+}
+
+func TestPatchStatusIfChangedError(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = strimziregistryoperatorv1beta1.AddToScheme(scheme)
+	inst := newTestInstance()
+	inst.Status.Status = "NotReady"
+	origStatus := (&strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus{}).DeepCopy()
+
+	injected := errors.New("injected status patch failure")
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(inst).
+		WithStatusSubresource(inst).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(_ context.Context, _ client.Client, _ string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+				return injected
+			},
+		}).
+		Build()
+	r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
+	if err := r.patchStatusIfChanged(context.Background(), inst, origStatus); !errors.Is(err, injected) {
+		t.Errorf("expected the injected patch error, got %v", err)
+	}
+}
