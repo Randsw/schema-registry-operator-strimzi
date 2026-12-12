@@ -139,6 +139,12 @@ vet: ## Run go vet against code.
 # `make test COVERAGE_THRESHOLD=84.0`.
 COVERAGE_THRESHOLD ?= 85.0
 
+# Per-package floors guard the two largest hand-written packages independently
+# of the project average: a project-level rise must not mask a regression in
+# the reconciliation core or the certificate pipeline.
+CONTROLLER_COVERAGE_THRESHOLD ?= 85.0
+CERTPROCESSOR_COVERAGE_THRESHOLD ?= 82.0
+
 .PHONY: coverage-gate
 coverage-gate: ## Check filtered cover.out against COVERAGE_THRESHOLD (default 85.0%).
 	./hack/coverage-gate.sh cover.out $(COVERAGE_THRESHOLD)
@@ -148,6 +154,8 @@ test: manifests generate fmt vet envtest ## Run tests and enforce the filtered c
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 	./hack/coverage-filter.sh cover.out
 	./hack/coverage-gate.sh cover.out $(COVERAGE_THRESHOLD)
+	./hack/coverage-gate.sh --package internal/controller cover.out $(CONTROLLER_COVERAGE_THRESHOLD)
+	./hack/coverage-gate.sh --package certProcessor cover.out $(CERTPROCESSOR_COVERAGE_THRESHOLD)
 
 # Fail when generated manifests/code differ from a clean checkout. CI runs
 # this before testing so a stale CRD/deepcopy copy can never pass silently.
@@ -168,6 +176,14 @@ test-race: envtest ## Run the non-e2e suite with the Go race detector.
 .PHONY: test-stress
 test-stress: envtest ## Repeat the controller suite to expose ordering/race bugs.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./internal/controller/... -ginkgo.repeat=3 -timeout=30m
+
+# Mutation testing validates assertion strength rather than line coverage.
+# Run nightly by .github/workflows/mutation.yaml; not part of the PR gate
+# because a full run executes the controller suite once per surviving mutant.
+.PHONY: test-mutation
+test-mutation: envtest gremlins ## Run gremlins mutation testing on internal/controller.
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
+		$(GREMLINS) unleash --workers 4 --timeout-coefficient 10 ./internal/controller
 
 # Run the envtest controller suite verbosely (the integration tests against
 # a local Kubernetes API server; NOT the kind-cluster e2e tests, which are
@@ -289,12 +305,14 @@ KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
+GREMLINS ?= $(LOCALBIN)/gremlins
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.3
 CONTROLLER_TOOLS_VERSION ?= v0.23.0
 ENVTEST_VERSION ?= release-0.25
 GOLANGCI_LINT_VERSION ?= v2.15.0
+GREMLINS_VERSION ?= v0.8.0
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
@@ -310,6 +328,11 @@ $(CONTROLLER_GEN): $(LOCALBIN)
 envtest: $(ENVTEST) ## Download setup-envtest locally if necessary.
 $(ENVTEST): $(LOCALBIN)
 	$(call go-install-tool,$(ENVTEST),sigs.k8s.io/controller-runtime/tools/setup-envtest,$(ENVTEST_VERSION))
+
+.PHONY: gremlins
+gremlins: $(GREMLINS) ## Download gremlins (mutation testing) locally if necessary.
+$(GREMLINS): $(LOCALBIN)
+	$(call go-install-tool,$(GREMLINS),github.com/go-gremlins/gremlins/cmd/gremlins,$(GREMLINS_VERSION))
 
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
