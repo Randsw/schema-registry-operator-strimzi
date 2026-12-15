@@ -153,8 +153,8 @@ github.com/prometheus/procfs v0.22.0/go.mod h1:CvmFr/GVhIjIvWJZW3tgkODBQMRIf0EyW
 github.com/rogpeppe/go-internal v1.14.1 h1:UQB4HGPB6osV0SQTLymcB4TgvyWu6ZyliaW0tI/otEQ=
 github.com/rogpeppe/go-internal v1.14.1/go.mod h1:MaRKkUm5W0goXpeCfT7UZI6fk/L7L7so1lCWt35ZSgc=
 github.com/russross/blackfriday/v2 v2.1.0/go.mod h1:+Rmxgy9KzJVeS9/2gXHxylqXiyQDYRxCVz55jmeOWTM=
-github.com/scholzj/strimzi-go v0.12.0 h1:9HKnPCUhv878Pf20hYZk88tZ37/77XnGgEl9gWE/M+w=
-github.com/scholzj/strimzi-go v0.12.0/go.mod h1:dQ9iJj0EMZvsOpF5wweKQ48SaN9p7wriLOkzmpGyno0=
+github.com/scholzj/strimzi-go v0.12.1 h1:J6DEImdh1phLR+vaX50rd1IKUGhCY8A+BqN0z4lp32o=
+github.com/scholzj/strimzi-go v0.12.1/go.mod h1:1h3QubzXqpX/Lv7HzTnCbBG1vglY0XD3SjBlZLuZ/Rk=
 github.com/spf13/cobra v1.10.2 h1:DMTTonx5m65Ic0GOoRY2c16WCbHxOOw6xxezuLaBpcU=
 github.com/spf13/cobra v1.10.2/go.mod h1:7C1pvHqHw5A4vrJfjNwvOdzYu0Gml16OCs2GRiTUUS4=
 github.com/spf13/pflag v1.0.9/go.mod h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An2Bg=
