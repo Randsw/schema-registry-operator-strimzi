@@ -9,7 +9,7 @@ require (
 	github.com/pavlo-v-chernykh/keystore-go/v4 v4.6.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/common v0.74.0
-	github.com/scholzj/strimzi-go v0.12.0
+	github.com/scholzj/strimzi-go v0.12.1
 	go.uber.org/zap v1.28.0
 	k8s.io/api v0.37.4
 	k8s.io/apiextensions-apiserver v0.37.4
