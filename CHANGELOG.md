@@ -1,3 +1,9 @@
+## [1.23.3](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.23.2...1.23.3) (2026-12-19)
+
+### 🛠 Fixes
+
+* phase 2 security and Strimzi integration hardening ([#387](https://github.com/Randsw/schema-registry-operator-strimzi/issues/387)) ([3c95ef7](https://github.com/Randsw/schema-registry-operator-strimzi/commit/3c95ef7b5a0187d4d71ed578c109f8f5ee3bd168))
+
 ## [1.23.2](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.23.1...1.23.2) (2026-12-19)
 
 ### 🦊 CI/CD
