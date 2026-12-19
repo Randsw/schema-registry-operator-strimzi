@@ -20,7 +20,7 @@ import (
 	"testing"
 )
 
-// TestWatchNamespace covers the B21 namespace-scoped mode entry point: the
+// TestWatchNamespace covers the namespace-scoped mode entry point: the
 // WATCH_NAMESPACE environment variable selects the namespace the manager
 // restricts its cache to; unset, empty or whitespace-only values mean
 // cluster-scoped mode (watch all namespaces).

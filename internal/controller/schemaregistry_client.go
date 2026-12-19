@@ -38,13 +38,13 @@ import (
 
 // servingRecheckInterval is how often a failed REST serving check is retried
 // (jittered). Without it a Serving=False condition set during one reconcile
-// stays stale until an unrelated event arrives (M3).
+// stays stale until an unrelated event arrives.
 const servingRecheckInterval = time.Minute
 
 // SchemaRegistryClient is the narrow REST surface the reconciler uses for
 // functional readiness and live configuration. It is injected (nil disables
 // the feature, exactly like KafkaWatchMapper) so unit tests can fake it and
-// the operator keeps working without REST access when the flag is off (H-1).
+// the operator keeps working without REST access when the flag is off.
 type SchemaRegistryClient interface {
 	GetMode(ctx context.Context, baseURL string, tlsConf *tls.Config) (string, error)
 	GetConfig(ctx context.Context, baseURL string, tlsConf *tls.Config) (string, error)

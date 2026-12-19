@@ -56,7 +56,7 @@ func resolveKafkaAuth(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegi
 	// A missing KafkaUser is a dependency-not-ready condition, not an
 	// authentication-type mismatch: Strimzi has simply not created the user
 	// yet (or the user forgot to apply it). Say so, and state the naming
-	// convention, so users do not debug the wrong thing (M-3/M-5).
+	// convention, so users do not debug the wrong thing.
 	userMissingError := func() error {
 		return newDependencyNotReadyError("KafkaUser %s/%s not found; create it (it must be named exactly after the StrimziSchemaRegistry) or wait for Strimzi to reconcile it",
 			instance.Namespace, instance.Name)
@@ -136,7 +136,7 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaUser(instance *strimziregistry
 	// The KafkaUser must belong to the same Kafka cluster the CR selects.
 	// Strimzi sets strimzi.io/cluster on the KafkaUser; consuming credentials
 	// from a user of another cluster produces repeated authentication
-	// failures (H-3). Skip the check only when the CR has no cluster label at
+	// failures. Skip the check only when the CR has no cluster label at
 	// all: production reconciliation rejects that earlier, while focused unit
 	// tests construct label-less fixtures.
 	if clusterName := instance.Labels[strimziClusterLabel]; clusterName != "" {

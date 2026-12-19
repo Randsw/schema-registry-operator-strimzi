@@ -148,7 +148,7 @@ func validateUserTLSSecret(instance *strimziregistryoperatorv1beta1.StrimziSchem
 // key-match and ordered chain validation as the conversion pipeline, so a
 // mismatched key, an unsupported key algorithm (including Ed25519) or a broken
 // ca.crt surfaces as Ready=False/InvalidTLSSecret instead of a late
-// ReconcileError (M-9/M-10/M-11).
+// ReconcileError.
 func pemTLSSecretMaterialError(secretName string, secret *v1.Secret) string {
 	if err := certprocessor.ValidatePEMCertificateChain(
 		string(secret.Data["tls.crt"]),
@@ -167,7 +167,7 @@ func pemTLSSecretMaterialError(secretName string, secret *v1.Secret) string {
 // ca.crt is threaded through as the issuing chain of the exported PKCS12, so
 // the derived keystore validates for clients trusting that CA even when
 // tls.crt holds only the leaf certificate. ctx is honoured with an explicit
-// cancellation check in the conversion (B5).
+// cancellation check in the conversion.
 func (r *StrimziSchemaRegistryReconciler) buildDerivedJKSSecret(
 	ctx context.Context,
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
