@@ -230,6 +230,7 @@ jobs:
             E2E_SECURITY_PROTOCOL: ${{ matrix.security-protocol }}
             E2E_LISTENER: ${{ matrix.listener }}
             E2E_HELM_UPGRADE: "true"
+            E2E_ACL_SCENARIO: ${{ matrix.scenario == 'sasl-ssl' && 'true' || 'false' }}
           # The suite runs every scenario serially against one cluster and now
           # includes a real CA key rotation that rolls the Kafka brokers, so the
           # Go default 10m test binary timeout is too short. The job-level
