@@ -374,6 +374,244 @@ func preBuiltKeystoreMaterialError(secretName string, secret *v1.Secret, keystor
 // +kubebuilder:rbac:groups=kafka.strimzi.io,resources=kafkanodepools,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 
+// validatedSpec carries the inputs produced by validateSpec for the workload
+// convergence stage: the (possibly cert-manager-synthesized) CR copy, the
+// effective instance with the resolved replication factor, and the Kafka
+// cluster name.
+type validatedSpec struct {
+	instance           *strimziregistryoperatorv1beta1.StrimziSchemaRegistry
+	effective          *strimziregistryoperatorv1beta1.StrimziSchemaRegistry
+	strimziClusterName string
+}
+
+// validateSpec runs every spec, certificate, secret, cluster-label, storage
+// topic and replication-factor validation before any workload resource is
+// rendered. Invalid or terminal states write their status and events, run
+// credential convergence so rotations are never frozen, and return done=true
+// with the resulting Reconcile result. On success it returns the effective CR
+// for workload rendering.
+func (r *StrimziSchemaRegistryReconciler) validateSpec(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
+	logger logr.Logger,
+) (*validatedSpec, ctrl.Result, bool, error) {
+	var err error
+	// Validate the CR name and arbitrary configuration before any resource is
+	// rendered.
+	for _, validation := range []struct {
+		reason  string
+		message string
+	}{
+		{reason: "InvalidName", message: nameValidationError(instance)},
+		{reason: "InvalidClusterLabel", message: clusterLabelValidationError(instance)},
+		{reason: "InvalidConfiguration", message: configurationValidationError(instance)},
+		{reason: "InvalidCertificateConfiguration", message: certificateValidationError(instance)},
+	} {
+		if validation.message == "" {
+			continue
+		}
+		logger.Info("Invalid StrimziSchemaRegistry spec; skipping reconciliation", "Reason", validation.reason)
+		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
+			validation.reason, validation.message, "Validate"); err != nil {
+			return nil, ctrl.Result{}, true, err
+		}
+		result, err := r.convergeCredentials(ctx, instance, origStatus, logger)
+		return nil, result, true, err
+	}
+
+	// Validate that ClientAuth is only enabled when SecureHTTP is enabled.
+	if msg := clientAuthValidationError(instance); msg != "" {
+		logger.Info("Invalid ClientAuth configuration; skipping reconciliation")
+		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
+			"ClientAuthRequiresSecureHTTP",
+			"spec.clientauth is set but spec.securehttp is false; mutual TLS on the REST API will not be enabled",
+			"Validate",
+			warningEvent{
+				reason:  "ReconciliationSkipped",
+				action:  "Validate",
+				message: "reconciliation is skipped until the invalid spec.clientauth/spec.securehttp combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled",
+			}); err != nil {
+			return nil, ctrl.Result{}, true, err
+		}
+		result, err := r.convergeCredentials(ctx, instance, origStatus, logger)
+		return nil, result, true, err
+	}
+
+	// Validate that multiple replicas are not combined with an
+	// operator-generated REST API TLS certificate: inter-instance HTTPS
+	// forwarding between replicas fails TLS verification (the generated
+	// certificate covers DNS names only, not the per-pod addresses).
+	if msg := httpsMultiReplicaValidationError(instance); msg != "" {
+		logger.Info("Invalid multi-replica HTTPS configuration; skipping reconciliation")
+		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
+			"ReplicasRequireUserTLSSecret", msg, "Validate",
+			warningEvent{
+				reason:  "ReconciliationSkipped",
+				action:  "Validate",
+				message: "reconciliation is skipped until the unsupported spec.replicas/spec.securehttp/spec.tlssecretname combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled",
+			}); err != nil {
+			return nil, ctrl.Result{}, true, err
+		}
+		result, err := r.convergeCredentials(ctx, instance, origStatus, logger)
+		return nil, result, true, err
+	}
+
+	// Validate that spec.service.nodeport is not combined with a ClusterIP
+	// service: the API server rejects nodePort on a ClusterIP Service
+	// ("nodePort: Forbidden"), which would deadlock reconciliation in a
+	// ReconcileError loop. Skip reconciliation entirely, mirroring the other
+	// invalid-spec handling, so an existing Deployment keeps serving.
+	if msg := serviceValidationError(instance); msg != "" {
+		logger.Info("Invalid Service nodePort configuration; skipping reconciliation")
+		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
+			"NodePortRequiresNonClusterIP", msg, "Validate",
+			warningEvent{
+				reason:  "ReconciliationSkipped",
+				action:  "Validate",
+				message: "reconciliation is skipped until the invalid spec.service.nodeport/spec.service.type combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled",
+			}); err != nil {
+			return nil, ctrl.Result{}, true, err
+		}
+		result, err := r.convergeCredentials(ctx, instance, origStatus, logger)
+		return nil, result, true, err
+	}
+
+	// cert-manager integration: reconcile the operator-managed Certificate and
+	// gate the Deployment on its Ready condition, then synthesize the issued
+	// secret as the effective spec.tlssecretname so the existing PEM→JKS
+	// pipeline, validation and rotation code paths apply unchanged.
+	if instance.Spec.Certificate != nil {
+		ready, certErr := r.reconcileCertificate(ctx, instance, logger)
+		if certErr != nil {
+			if isCertManagerUnavailable(certErr) {
+				logger.Info("cert-manager is not available; skipping reconciliation", "Reason", certErr)
+				r.setCertificateGatingStatus(ctx, instance, origStatus, logger, false,
+					"CertManagerUnavailable", certErr.Error())
+				return nil, ctrl.Result{RequeueAfter: 5 * time.Minute}, true, nil
+			}
+			logger.Error(certErr, "Failed to reconcile the cert-manager Certificate")
+			result, err := r.reconcileFailure(ctx, instance, origStatus, logger, certErr)
+			return nil, result, true, err
+		}
+		if !ready {
+			r.setCertificateGatingStatus(ctx, instance, origStatus, logger, false,
+				"CertificateNotReady", fmt.Sprintf("cert-manager Certificate %s/%s is not Ready yet; waiting for issuance", instance.Namespace, certManagerCertificateName(instance)))
+			// The Certificate watch re-triggers reconciliation when issuance
+			// completes. Without that watch (cert-manager CRD absent at operator
+			// start) schedule a bounded fallback recheck so the instance does not
+			// stall until an unrelated event arrives.
+			if !r.certManagerWatchRegistered {
+				return nil, ctrl.Result{RequeueAfter: jitteredRecheckInterval(time.Minute)}, true, nil
+			}
+			return nil, ctrl.Result{}, true, nil
+		}
+		r.setCertificateGatingStatus(ctx, instance, origStatus, logger, true,
+			"Ready", "cert-manager Certificate is Ready")
+		// Use the issued secret through the existing user-TLS machinery.
+		instance = instance.DeepCopy()
+		instance.Spec.TLSSecretName = certManagerTLSSecretName(instance)
+	}
+
+	// Validate the user-provided REST API TLS secret before building or
+	// updating the Deployment. A missing secret or missing/empty required keys
+	// would render a Deployment whose pods can never start (stuck in
+	// CreateContainerConfigError or a Schema Registry crash loop) with no
+	// operator-visible signal. Surface the failure on the CR status and via a
+	// Warning event, and skip reconciliation until the secret is fixed: the
+	// Secret watch re-triggers reconciliation when the user updates it.
+	if instance.Spec.SecureHTTP && instance.Spec.TLSSecretName != "" {
+		userTLSSecret := &v1.Secret{}
+		err = r.Get(ctx, types.NamespacedName{Name: instance.Spec.TLSSecretName, Namespace: instance.Namespace}, userTLSSecret)
+		if err != nil && !errors.IsNotFound(err) {
+			logger.Error(err, "Failed to get user-provided TLS secret", "Secret.Name", instance.Spec.TLSSecretName)
+			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+			return nil, ctrl.Result{}, true, err
+		}
+		var userTLSSecretObj *v1.Secret
+		if err == nil {
+			userTLSSecretObj = userTLSSecret
+		}
+		if msg := validateUserTLSSecret(instance, userTLSSecretObj); msg != "" {
+			logger.Info("Invalid user-provided TLS secret; skipping reconciliation", "Secret.Name", instance.Spec.TLSSecretName, "Reason", msg)
+			if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidTLSSecret",
+				"InvalidTLSSecret", msg, "Validate"); err != nil {
+				return nil, ctrl.Result{}, true, err
+			}
+			// The Secret watch re-enqueues reconciliation when the user fixes
+			// the secret, so no self-requeue is needed. The former fixed 60s
+			// requeue hammered the API server for permanently broken secrets.
+			// Credential rotation still runs so an invalid secret does
+			// not freeze CA rebuilds or REST TLS renewal.
+			result, err := r.convergeCredentials(ctx, instance, origStatus, logger)
+			return nil, result, true, err
+		}
+		if isPEMTLSSecret(userTLSSecretObj) && r.Recorder != nil {
+			servingNames := []string{
+				instance.Name,
+				instance.Name + "." + instance.Namespace,
+				instance.Name + "." + instance.Namespace + ".svc",
+			}
+			for _, warning := range certprocessor.PEMCertificateWarnings(string(userTLSSecretObj.Data["tls.crt"]), servingNames...) {
+				r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "TLSSecretWarning", "Validate", "%s", warning)
+			}
+		}
+	}
+
+	// Get the strimzi cluster name from the CR labels
+	strimziClusterName, err := getStrimziClusterName(instance)
+	if err != nil {
+		logger.Error(err, "Failed to get strimzi cluster name from labels")
+		result, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, result, true, err
+	}
+
+	// Validate the storage topic when Strimzi manages it through a KafkaTopic
+	// CR, before a wrong topic shape can lose schema history. A wrong
+	// topic configuration is terminal user error, not a transient failure:
+	// record Ready=False/InvalidStorageTopic, emit one Warning event and do
+	// not requeue. The KafkaTopic watch re-triggers reconciliation when
+	// the topic is repaired.
+	if err = r.validateManagedStorageTopic(ctx, instance); err != nil {
+		if isStorageTopicConfigError(err) {
+			logger.Info("Invalid storage topic configuration; skipping reconciliation", "Reason", err)
+			if statusErr := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidStorageTopic",
+				"InvalidStorageTopic", err.Error(), "Validate"); statusErr != nil {
+				return nil, ctrl.Result{}, true, statusErr
+			}
+			result, err := r.convergeCredentials(ctx, instance, origStatus, logger)
+			return nil, result, true, err
+		}
+		logger.Error(err, "Storage topic validation failed")
+		if isDependencyNotReady(err) {
+			result, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return nil, result, true, err
+		}
+		monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+		r.setReconcileErrorStatus(ctx, instance, origStatus, logger, err)
+		if r.Recorder != nil {
+			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "StorageTopicInvalid", "Validate", "%s", err.Error())
+		}
+		return nil, ctrl.Result{}, true, err
+	}
+
+	// Resolve the effective storage topic replication factor from the Kafka
+	// broker count: validate an explicit value against it, and default it on
+	// small clusters where Confluent's built-in default of 3 cannot be met.
+	// The effective copy is used only for rendering the Deployment.
+	effectiveInstance, err := r.resolveTopicReplicationFactor(ctx, instance, strimziClusterName, logger)
+	if err != nil {
+		result, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, result, true, err
+	}
+
+	return &validatedSpec{
+		instance:           instance,
+		effective:          effectiveInstance,
+		strimziClusterName: strimziClusterName,
+	}, ctrl.Result{}, false, nil
+}
+
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -439,203 +677,13 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		r.gcOrphanedSecrets(ctx, instance, logger)
 	}
 
-	// Validate the CR name and arbitrary configuration before any resource is
-	// rendered.
-	for _, validation := range []struct {
-		reason  string
-		message string
-	}{
-		{reason: "InvalidName", message: nameValidationError(instance)},
-		{reason: "InvalidClusterLabel", message: clusterLabelValidationError(instance)},
-		{reason: "InvalidConfiguration", message: configurationValidationError(instance)},
-		{reason: "InvalidCertificateConfiguration", message: certificateValidationError(instance)},
-	} {
-		if validation.message == "" {
-			continue
-		}
-		logger.Info("Invalid StrimziSchemaRegistry spec; skipping reconciliation", "Reason", validation.reason)
-		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
-			validation.reason, validation.message, "Validate"); err != nil {
-			return ctrl.Result{}, err
-		}
-		return r.convergeCredentials(ctx, instance, origStatus, logger)
+	validated, validationResult, done, err := r.validateSpec(ctx, instance, origStatus, logger)
+	if done {
+		return validationResult, err
 	}
-
-	// Validate that ClientAuth is only enabled when SecureHTTP is enabled.
-	if msg := clientAuthValidationError(instance); msg != "" {
-		logger.Info("Invalid ClientAuth configuration; skipping reconciliation")
-		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
-			"ClientAuthRequiresSecureHTTP",
-			"spec.clientauth is set but spec.securehttp is false; mutual TLS on the REST API will not be enabled",
-			"Validate",
-			warningEvent{
-				reason:  "ReconciliationSkipped",
-				action:  "Validate",
-				message: "reconciliation is skipped until the invalid spec.clientauth/spec.securehttp combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled",
-			}); err != nil {
-			return ctrl.Result{}, err
-		}
-		return r.convergeCredentials(ctx, instance, origStatus, logger)
-	}
-
-	// Validate that multiple replicas are not combined with an
-	// operator-generated REST API TLS certificate: inter-instance HTTPS
-	// forwarding between replicas fails TLS verification (the generated
-	// certificate covers DNS names only, not the per-pod addresses).
-	if msg := httpsMultiReplicaValidationError(instance); msg != "" {
-		logger.Info("Invalid multi-replica HTTPS configuration; skipping reconciliation")
-		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
-			"ReplicasRequireUserTLSSecret", msg, "Validate",
-			warningEvent{
-				reason:  "ReconciliationSkipped",
-				action:  "Validate",
-				message: "reconciliation is skipped until the unsupported spec.replicas/spec.securehttp/spec.tlssecretname combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled",
-			}); err != nil {
-			return ctrl.Result{}, err
-		}
-		return r.convergeCredentials(ctx, instance, origStatus, logger)
-	}
-
-	// Validate that spec.service.nodeport is not combined with a ClusterIP
-	// service: the API server rejects nodePort on a ClusterIP Service
-	// ("nodePort: Forbidden"), which would deadlock reconciliation in a
-	// ReconcileError loop. Skip reconciliation entirely, mirroring the other
-	// invalid-spec handling, so an existing Deployment keeps serving.
-	if msg := serviceValidationError(instance); msg != "" {
-		logger.Info("Invalid Service nodePort configuration; skipping reconciliation")
-		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
-			"NodePortRequiresNonClusterIP", msg, "Validate",
-			warningEvent{
-				reason:  "ReconciliationSkipped",
-				action:  "Validate",
-				message: "reconciliation is skipped until the invalid spec.service.nodeport/spec.service.type combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled",
-			}); err != nil {
-			return ctrl.Result{}, err
-		}
-		return r.convergeCredentials(ctx, instance, origStatus, logger)
-	}
-
-	// cert-manager integration: reconcile the operator-managed Certificate and
-	// gate the Deployment on its Ready condition, then synthesize the issued
-	// secret as the effective spec.tlssecretname so the existing PEM→JKS
-	// pipeline, validation and rotation code paths apply unchanged.
-	if instance.Spec.Certificate != nil {
-		ready, certErr := r.reconcileCertificate(ctx, instance, logger)
-		if certErr != nil {
-			if isCertManagerUnavailable(certErr) {
-				logger.Info("cert-manager is not available; skipping reconciliation", "Reason", certErr)
-				r.setCertificateGatingStatus(ctx, instance, origStatus, logger, false,
-					"CertManagerUnavailable", certErr.Error())
-				return ctrl.Result{RequeueAfter: 5 * time.Minute}, nil
-			}
-			logger.Error(certErr, "Failed to reconcile the cert-manager Certificate")
-			return r.reconcileFailure(ctx, instance, origStatus, logger, certErr)
-		}
-		if !ready {
-			r.setCertificateGatingStatus(ctx, instance, origStatus, logger, false,
-				"CertificateNotReady", fmt.Sprintf("cert-manager Certificate %s/%s is not Ready yet; waiting for issuance", instance.Namespace, certManagerCertificateName(instance)))
-			// The Certificate watch re-triggers reconciliation when issuance
-			// completes. Without that watch (cert-manager CRD absent at operator
-			// start) schedule a bounded fallback recheck so the instance does not
-			// stall until an unrelated event arrives.
-			if !r.certManagerWatchRegistered {
-				return ctrl.Result{RequeueAfter: jitteredRecheckInterval(time.Minute)}, nil
-			}
-			return ctrl.Result{}, nil
-		}
-		r.setCertificateGatingStatus(ctx, instance, origStatus, logger, true,
-			"Ready", "cert-manager Certificate is Ready")
-		// Use the issued secret through the existing user-TLS machinery.
-		instance = instance.DeepCopy()
-		instance.Spec.TLSSecretName = certManagerTLSSecretName(instance)
-	}
-
-	// Validate the user-provided REST API TLS secret before building or
-	// updating the Deployment. A missing secret or missing/empty required keys
-	// would render a Deployment whose pods can never start (stuck in
-	// CreateContainerConfigError or a Schema Registry crash loop) with no
-	// operator-visible signal. Surface the failure on the CR status and via a
-	// Warning event, and skip reconciliation until the secret is fixed: the
-	// Secret watch re-triggers reconciliation when the user updates it.
-	if instance.Spec.SecureHTTP && instance.Spec.TLSSecretName != "" {
-		userTLSSecret := &v1.Secret{}
-		err = r.Get(ctx, types.NamespacedName{Name: instance.Spec.TLSSecretName, Namespace: instance.Namespace}, userTLSSecret)
-		if err != nil && !errors.IsNotFound(err) {
-			logger.Error(err, "Failed to get user-provided TLS secret", "Secret.Name", instance.Spec.TLSSecretName)
-			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-			return ctrl.Result{}, err
-		}
-		var userTLSSecretObj *v1.Secret
-		if err == nil {
-			userTLSSecretObj = userTLSSecret
-		}
-		if msg := validateUserTLSSecret(instance, userTLSSecretObj); msg != "" {
-			logger.Info("Invalid user-provided TLS secret; skipping reconciliation", "Secret.Name", instance.Spec.TLSSecretName, "Reason", msg)
-			if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidTLSSecret",
-				"InvalidTLSSecret", msg, "Validate"); err != nil {
-				return ctrl.Result{}, err
-			}
-			// The Secret watch re-enqueues reconciliation when the user fixes
-			// the secret, so no self-requeue is needed. The former fixed 60s
-			// requeue hammered the API server for permanently broken secrets.
-			// Credential rotation still runs so an invalid secret does
-			// not freeze CA rebuilds or REST TLS renewal.
-			return r.convergeCredentials(ctx, instance, origStatus, logger)
-		}
-		if isPEMTLSSecret(userTLSSecretObj) && r.Recorder != nil {
-			servingNames := []string{
-				instance.Name,
-				instance.Name + "." + instance.Namespace,
-				instance.Name + "." + instance.Namespace + ".svc",
-			}
-			for _, warning := range certprocessor.PEMCertificateWarnings(string(userTLSSecretObj.Data["tls.crt"]), servingNames...) {
-				r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "TLSSecretWarning", "Validate", "%s", warning)
-			}
-		}
-	}
-
-	// Get the strimzi cluster name from the CR labels
-	strimziClusterName, err := getStrimziClusterName(instance)
-	if err != nil {
-		logger.Error(err, "Failed to get strimzi cluster name from labels")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
-
-	// Validate the storage topic when Strimzi manages it through a KafkaTopic
-	// CR, before a wrong topic shape can lose schema history. A wrong
-	// topic configuration is terminal user error, not a transient failure:
-	// record Ready=False/InvalidStorageTopic, emit one Warning event and do
-	// not requeue. The KafkaTopic watch re-triggers reconciliation when
-	// the topic is repaired.
-	if err = r.validateManagedStorageTopic(ctx, instance); err != nil {
-		if isStorageTopicConfigError(err) {
-			logger.Info("Invalid storage topic configuration; skipping reconciliation", "Reason", err)
-			if statusErr := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidStorageTopic",
-				"InvalidStorageTopic", err.Error(), "Validate"); statusErr != nil {
-				return ctrl.Result{}, statusErr
-			}
-			return r.convergeCredentials(ctx, instance, origStatus, logger)
-		}
-		logger.Error(err, "Storage topic validation failed")
-		if isDependencyNotReady(err) {
-			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-		}
-		monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-		r.setReconcileErrorStatus(ctx, instance, origStatus, logger, err)
-		if r.Recorder != nil {
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "StorageTopicInvalid", "Validate", "%s", err.Error())
-		}
-		return ctrl.Result{}, err
-	}
-
-	// Resolve the effective storage topic replication factor from the Kafka
-	// broker count: validate an explicit value against it, and default it on
-	// small clusters where Confluent's built-in default of 3 cannot be met.
-	// The effective copy is used only for rendering the Deployment.
-	effectiveInstance, err := r.resolveTopicReplicationFactor(ctx, instance, strimziClusterName, logger)
-	if err != nil {
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
+	instance = validated.instance
+	effectiveInstance := validated.effective
+	strimziClusterName := validated.strimziClusterName
 
 	// Check if the Deployment already exists, if not create a new one
 	found := &apps.Deployment{}
