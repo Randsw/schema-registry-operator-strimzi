@@ -119,5 +119,5 @@ if [ $((covered * 10000)) -ge $((threshold_bp * total)) ]; then
 fi
 
 echo "coverage-gate: $scope $(fmt_pct "$actual_bp")% ($covered/$total statements) is BELOW the $(fmt_pct "$threshold_bp")% threshold" >&2
-echo "coverage-gate: add tests or lower COVERAGE_THRESHOLD deliberately (see Phase 5 of plans/test-suite-audit-and-optimization-plan.md)" >&2
+echo "coverage-gate: add tests or lower COVERAGE_THRESHOLD deliberately (see COVERAGE_THRESHOLD in the Makefile)" >&2
 exit 1

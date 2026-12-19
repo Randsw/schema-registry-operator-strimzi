@@ -20,7 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-func phase2Scheme(t *testing.T) *runtime.Scheme {
+func managedTLSRotationScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	_ = strimziregistryoperatorv1beta1.AddToScheme(scheme)
@@ -29,7 +29,7 @@ func phase2Scheme(t *testing.T) *runtime.Scheme {
 	return scheme
 }
 
-func phase2Deployment(inst *strimziregistryoperatorv1beta1.StrimziSchemaRegistry, tlsSecret *corev1.Secret) *apps.Deployment {
+func managedTLSRotationDeployment(inst *strimziregistryoperatorv1beta1.StrimziSchemaRegistry, tlsSecret *corev1.Secret) *apps.Deployment {
 	return &apps.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            inst.Name + deploySuffix,
@@ -48,7 +48,7 @@ func phase2Deployment(inst *strimziregistryoperatorv1beta1.StrimziSchemaRegistry
 	}
 }
 
-func phase2LeafSigner(t *testing.T, tlsSecret *corev1.Secret, caPEM []byte) bool {
+func managedTLSRotationLeafSignedBy(t *testing.T, tlsSecret *corev1.Secret, caPEM []byte) bool {
 	t.Helper()
 	store := keystore.New()
 	if err := store.Load(bytes.NewReader(tlsSecret.Data["tls-keystore.jks"]), tlsSecret.Data["keystore_password"]); err != nil {
@@ -85,7 +85,7 @@ func phase2LeafSigner(t *testing.T, tlsSecret *corev1.Secret, caPEM []byte) bool
 func TestTLSCertKeyPublicationSkewConverges(t *testing.T) {
 	for _, order := range []string{"cert-first", "key-first"} {
 		t.Run(order, func(t *testing.T) {
-			scheme := phase2Scheme(t)
+			scheme := managedTLSRotationScheme(t)
 			inst := newTestInstance()
 			inst.Spec.SecureHTTP = true
 			inst.Spec.TLSSecretName = ""
@@ -125,7 +125,7 @@ func TestTLSCertKeyPublicationSkewConverges(t *testing.T) {
 			if err := c.Create(ctx, tlsSecret); err != nil {
 				t.Fatalf("failed to create the managed TLS secret: %v", err)
 			}
-			if err := c.Create(ctx, phase2Deployment(inst, tlsSecret)); err != nil {
+			if err := c.Create(ctx, managedTLSRotationDeployment(inst, tlsSecret)); err != nil {
 				t.Fatalf("failed to create the Deployment: %v", err)
 			}
 			before := &corev1.Secret{}
@@ -190,7 +190,7 @@ func TestTLSCertKeyPublicationSkewConverges(t *testing.T) {
 			if err := validateManagedTLSSecret(renewed); err != nil {
 				t.Errorf("expected the renewed TLS secret to validate, got %v", err)
 			}
-			if !phase2LeafSigner(t, renewed, []byte(newCA.CACertPEM)) {
+			if !managedTLSRotationLeafSignedBy(t, renewed, []byte(newCA.CACertPEM)) {
 				t.Error("expected the renewed REST API leaf to be signed by the new CA")
 			}
 		})
@@ -198,7 +198,7 @@ func TestTLSCertKeyPublicationSkewConverges(t *testing.T) {
 }
 
 func TestManagedJKSSecretMetadataChangeDoesNotRoll(t *testing.T) {
-	scheme := phase2Scheme(t)
+	scheme := managedTLSRotationScheme(t)
 	ca, err := testutil.GenerateTestCA()
 	if err != nil {
 		t.Fatalf("failed to generate CA: %v", err)
@@ -286,7 +286,7 @@ func TestManagedJKSSecretMetadataChangeDoesNotRoll(t *testing.T) {
 }
 
 func TestSASLUserSecretMetadataChangeDoesNotRoll(t *testing.T) {
-	scheme := phase2Scheme(t)
+	scheme := managedTLSRotationScheme(t)
 	inst := newTestInstance()
 	userSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: inst.Name, Namespace: inst.Namespace, ResourceVersion: "100"},

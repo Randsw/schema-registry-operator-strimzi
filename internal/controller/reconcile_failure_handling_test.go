@@ -63,8 +63,8 @@ func newSASLPlaintextFixture() (*strimziregistryoperatorv1beta1.StrimziSchemaReg
 	return inst, kafkaCR
 }
 
-// TestReconcileDependencyNotReadyRequeueAndRecovery covers the H2 contract:
-// a missing dependency returns a bounded jittered requeue with no reconcile
+// TestReconcileDependencyNotReadyRequeueAndRecovery covers the dependency
+// contract: a missing dependency returns a bounded jittered requeue with no reconcile
 // error (not workqueue exponential backoff), surfaces Ready=False /
 // DependencyNotReady, and converges immediately once the dependency appears.
 func TestReconcileDependencyNotReadyRequeueAndRecovery(t *testing.T) {
@@ -134,7 +134,7 @@ func TestReconcileDependencyNotReadyRequeueAndRecovery(t *testing.T) {
 	}
 }
 
-// TestReconcileAuthTypeMismatchIsInvalidSpec covers M7: a KafkaUser whose
+// TestReconcileAuthTypeMismatchIsInvalidSpec covers a KafkaUser whose
 // authentication type does not match the CR security protocol is permanent
 // configuration and must be reported as InvalidSpec with no requeue.
 func TestReconcileAuthTypeMismatchIsInvalidSpec(t *testing.T) {
@@ -190,7 +190,7 @@ func TestReconcileAuthTypeMismatchIsInvalidSpec(t *testing.T) {
 	}
 }
 
-// TestReconcileInvalidSpecStillRotatesCredentials covers H1: when spec
+// TestReconcileInvalidSpecStillRotatesCredentials covers rotation when spec
 // validation fails, credential rotation and REST TLS renewal must still run
 // against the existing Deployment. Here a cluster CA rotation must rebuild the
 // JKS secret and roll the Deployment even though spec.configuration is invalid.
@@ -318,7 +318,7 @@ func TestReconcileInvalidSpecStillRotatesCredentials(t *testing.T) {
 	}
 }
 
-// TestReconcileMigratesNilSelectorDeployment covers M1: a legacy Deployment
+// TestReconcileMigratesNilSelectorDeployment covers a legacy Deployment
 // with a nil selector must be migrated (deleted and recreated) instead of
 // panicking while logging found.Spec.Selector.MatchLabels.
 func TestReconcileMigratesNilSelectorDeployment(t *testing.T) {
@@ -366,7 +366,7 @@ func TestReconcileMigratesNilSelectorDeployment(t *testing.T) {
 	}
 }
 
-// TestReconcileServingFailureRequeues covers M3: a failed REST serving check
+// TestReconcileServingFailureRequeues covers a failed REST serving check
 // must schedule a jittered ~1m requeue instead of leaving Serving=False stale
 // until an unrelated watch event fires.
 func TestReconcileServingFailureRequeues(t *testing.T) {

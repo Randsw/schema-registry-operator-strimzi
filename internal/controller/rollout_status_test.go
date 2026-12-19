@@ -33,11 +33,11 @@ import (
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
 )
 
-// P1.3 (M-4): during a spec-change rollout the CR must not keep reporting the
-// previous Ready/Ok condition. Every early return that starts or continues a
+// During a spec-change rollout the CR must not keep reporting the previous
+// Ready/Ok condition. Every early return that starts or continues a
 // Deployment rollout records Ready=False/Progressing with the new
 // ObservedGeneration, so dashboards and autoscalers see the rollout window.
-var _ = Describe("Status during Deployment rollout (M-4)", func() {
+var _ = Describe("Status during Deployment rollout", func() {
 	const (
 		namespacePrefix = "test-rollout-status"
 		registryName    = "rollout-sr"
