@@ -35,6 +35,7 @@ import (
 	apps "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/workqueue"
@@ -366,6 +367,7 @@ func preBuiltKeystoreMaterialError(secretName string, secret *v1.Secret, keystor
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=kafka.strimzi.io,resources=kafkas,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kafka.strimzi.io,resources=kafkausers,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kafka.strimzi.io,resources=kafkatopics,verbs=get;list;watch
@@ -938,6 +940,13 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	// Reconcile the optional NetworkPolicy for the Schema Registry pods.
 	if err = r.reconcileNetworkPolicy(ctx, instance, logger); err != nil {
 		logger.Error(err, "Failed to reconcile NetworkPolicy")
+		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+	}
+
+	// Reconcile the PodDisruptionBudget protecting the Schema Registry pod
+	// replicas during voluntary disruptions such as node drains.
+	if err = r.reconcilePodDisruptionBudget(ctx, instance, logger); err != nil {
+		logger.Error(err, "Failed to reconcile PodDisruptionBudget")
 		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
 	}
 
@@ -2152,6 +2161,7 @@ func (r *StrimziSchemaRegistryReconciler) SetupWithManager(mgr ctrl.Manager) err
 		Owns(&apps.Deployment{}).
 		Owns(&v1.Service{}).
 		Owns(&networkingv1.NetworkPolicy{}).
+		Owns(&policyv1.PodDisruptionBudget{}).
 		Complete(r)
 }
 

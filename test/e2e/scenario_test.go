@@ -449,6 +449,9 @@ var _ = Describe("StrimziSchemaRegistry e2e multi-replica scenario", Ordered, Se
 		By("waiting for the CR Ready condition and the rollout")
 		waitForReadyCondition(ctx, readyTimeout)
 		waitForDeploymentRollout(ctx, readyTimeout)
+
+		By("verifying the PodDisruptionBudget and preStop resilience defaults")
+		verifyResilienceDefaultsFor(ctx, scenario.RegistryName)
 	})
 })
 

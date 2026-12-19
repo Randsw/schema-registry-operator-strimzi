@@ -508,13 +508,13 @@ spec:
 
 - `networkpolicy.enabled` (default `false`) creates a `NetworkPolicy` for the Schema Registry pods.
   When enabled, the policy allows ingress on the Schema Registry listener port from within the namespace
-  and egress to the Kafka bootstrap service (plus DNS resolution via kube-dns). It supports every port
+  and egress to the Kafka bootstrap service (plus DNS resolution on UDP/TCP port 53 to any destination). It supports every port
   published in the selected listener's bootstrap address list. NetworkPolicy is supported with **internal**
   Kafka listeners only; external listeners (NodePort/LoadBalancer/Route/Ingress) are rejected while the
   policy is enabled because their peer set cannot be expressed safely. Enable it to restrict pod traffic
-  in namespaces that enforce a default-deny policy. The DNS egress rule targets the standard kube-dns pods
-  (`k8s-app=kube-dns`) in the `kube-system` namespace; clusters running a custom DNS service (different
-  namespace or pod labels) need the policy adjusted manually.
+  in namespaces that enforce a default-deny policy. The DNS egress rule allows port 53 to any peer so
+  clusters running a custom DNS implementation (different namespace, pod labels, or node-local DNS) work
+  without editing the generated policy.
 - `networkpolicy.allowcrossnamespaceingress` (default `false`) allows ingress to the Schema Registry from
   all namespaces instead of only the namespace of the `StrimziSchemaRegistry` resource. Only meaningful
   when `networkpolicy.enabled` is `true`.
@@ -527,6 +527,13 @@ spec:
       allowcrossnamespaceingress: true
   ```
 
+- The operator creates a `PodDisruptionBudget` named `<name>-pdb` with
+  `maxUnavailable: 1` selecting the Schema Registry pods, so node drains and
+  cluster upgrades evict at most one replica at a time (a single replica can
+  still be drained). The Schema Registry container (first container in
+  `spec.template`) gets a default `preStop` hook (`/bin/sh -c "sleep 5"`) to
+  let kube-proxy withdraw endpoints before SIGTERM; a user-provided `preStop`
+  hook wins. Both are owned by the CR and garbage-collected with it.
 - Managed Schema Registry pods receive secure defaults when the template leaves
   them unset: `runAsNonRoot: true`, seccomp `RuntimeDefault`, no privilege
   escalation, all Linux capabilities dropped and `fsGroup: 1000`; operator
@@ -949,6 +956,15 @@ The verification is a REST round-trip (list subjects, register a JSON schema,
 fetch it back, check the compatibility level). Because schemas are persisted
 to the `registry-schemas` Kafka topic, a successful round-trip proves the
 Kafka connection works with the scenario's security protocol.
+
+In addition to the four protocol matrix jobs and the namespace-scoped install,
+dedicated jobs cover: a cert-manager `spec.certificate` install (issuer gate,
+issuance and renewal rollout); compatibility against a second Strimzi version;
+installing the CR and operator before the Kafka cluster exists (asserting
+`DependencyNotReady` and later convergence); and a namespace-wide default-deny
+NetworkPolicy with a non-kube-dns cluster DNS backend. The SASL_SSL matrix job
+also exercises an insufficient-ACL KafkaUser (asserting `Serving=False` and
+recovery after repairing the ACLs).
 
 To run a single scenario locally against an existing kind cluster:
 

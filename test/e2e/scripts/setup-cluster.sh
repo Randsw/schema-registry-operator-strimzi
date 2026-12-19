@@ -28,12 +28,19 @@ esac
 echo ">>> Creating namespace $NAMESPACE"
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
 
-echo ">>> Installing Strimzi operator"
+STRIMZI_VERSION="${STRIMZI_VERSION:-1.3.1}"
+
+echo ">>> Installing Strimzi operator $STRIMZI_VERSION"
 helm upgrade --install --wait --timeout 15m --atomic \
   --namespace "$NAMESPACE" \
   strimzi-operator oci://quay.io/strimzi-helm/strimzi-kafka-operator \
-  --version 1.3.1 \
+  --version "$STRIMZI_VERSION" \
   --set replicas=1
+
+if [ "${STRIMZI_ONLY:-false}" = "true" ]; then
+  echo ">>> Strimzi operator-only setup complete (Kafka deployment skipped)"
+  exit 0
+fi
 
 echo ">>> Deploying Kafka cluster for scenario '$SCENARIO'"
 kubectl apply -n "$NAMESPACE" -f "$MANIFEST_DIR/kafka-$SCENARIO.yaml"

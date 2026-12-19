@@ -19,6 +19,7 @@ import (
 	apps "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -35,12 +36,19 @@ import (
 
 // Resource name suffixes and fixed names used throughout the operator.
 const (
-	jksSecretSuffix     = "-jks"
-	tlsSecretSuffix     = "-tls"
-	deploySuffix        = "-deploy"
-	clusterCASuffix     = "-cluster-ca-cert"
-	clusterCAKeySuffix  = "-cluster-ca"
-	networkPolicySuffix = "-network-policy"
+	jksSecretSuffix           = "-jks"
+	tlsSecretSuffix           = "-tls"
+	deploySuffix              = "-deploy"
+	clusterCASuffix           = "-cluster-ca-cert"
+	clusterCAKeySuffix        = "-cluster-ca"
+	networkPolicySuffix       = "-network-policy"
+	podDisruptionBudgetSuffix = "-pdb"
+
+	// preStopSleepSeconds is the default graceful-shutdown delay written to
+	// the Schema Registry container's preStop hook. Endpoint removal in
+	// kube-proxy is asynchronous: waiting briefly before the JVM receives
+	// SIGTERM avoids a window where new requests still route to a closing pod.
+	preStopSleepSeconds = 5
 
 	// managedServiceAnnotationsKey records the Service annotation keys the
 	// operator currently manages, so a key removed from the CR can be removed
@@ -65,16 +73,6 @@ const (
 	// the CR spec, so it is invisible to computeSpecHash and must be compared
 	// separately when detecting deployment drift.
 	bootstrapServersEnv = "SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS"
-
-	// DNS egress peer assumed by the rendered NetworkPolicy: the standard
-	// kube-dns pods in the kube-system namespace. Clusters running a custom
-	// DNS service (different namespace or pod labels, e.g. some CoreDNS
-	// deployments) need the policy adjusted — this assumption is documented
-	// in the README NetworkPolicy section.
-	dnsNamespaceLabel = "kubernetes.io/metadata.name"
-	dnsNamespaceName  = "kube-system"
-	dnsPodLabel       = "k8s-app"
-	dnsPodValue       = "kube-dns"
 )
 
 // selectorLabelsForStrimziSchemaRegistryOperator returns the stable identity
@@ -339,6 +337,26 @@ func applySecurePodDefaults(pod *v1.PodTemplateSpec) {
 	}
 	for i := range pod.Spec.InitContainers {
 		applyContainerSecurityDefaults(&pod.Spec.InitContainers[i])
+	}
+	if len(pod.Spec.Containers) > 0 {
+		applyContainerPreStopDefaults(&pod.Spec.Containers[0])
+	}
+}
+
+// applyContainerPreStopDefaults installs a short graceful-shutdown delay when
+// the user did not provide a preStop hook. A user-provided postStart or preStop
+// is preserved; the operator only fills an unset preStop handler.
+func applyContainerPreStopDefaults(container *v1.Container) {
+	if container.Lifecycle == nil {
+		container.Lifecycle = &v1.Lifecycle{}
+	}
+	if container.Lifecycle.PreStop != nil {
+		return
+	}
+	container.Lifecycle.PreStop = &v1.LifecycleHandler{
+		Exec: &v1.ExecAction{
+			Command: []string{"/bin/sh", "-c", fmt.Sprintf("sleep %d", preStopSleepSeconds)},
+		},
 	}
 }
 
@@ -2048,6 +2066,76 @@ func mergeContainerPorts(operator, user []v1.ContainerPort) []v1.ContainerPort {
 	return merged
 }
 
+// buildPodDisruptionBudget constructs the desired PodDisruptionBudget for the
+// Schema Registry pods. maxUnavailable=1 keeps a drain or node upgrade from
+// evicting more than one replica at a time (leaving the rest serving), while
+// still allowing a single-replica deployment to be drained instead of blocking
+// the operation forever.
+func buildPodDisruptionBudget(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) *policyv1.PodDisruptionBudget {
+	maxUnavailable := intstr.FromInt32(1)
+	return &policyv1.PodDisruptionBudget{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      instance.Name + podDisruptionBudgetSuffix,
+			Namespace: instance.Namespace,
+			Labels:    selectorLabelsForStrimziSchemaRegistryOperator(instance.Name),
+		},
+		Spec: policyv1.PodDisruptionBudgetSpec{
+			MaxUnavailable: &maxUnavailable,
+			Selector: &metav1.LabelSelector{
+				MatchLabels: selectorLabelsForStrimziSchemaRegistryOperator(instance.Name),
+			},
+		},
+	}
+}
+
+// podDisruptionBudgetsEqual reports whether the existing PDB matches the
+// desired state (spec and labels only). Annotations are user-managed and
+// preserved on update, so they are deliberately excluded.
+func podDisruptionBudgetsEqual(existing, desired *policyv1.PodDisruptionBudget) bool {
+	if !equality.Semantic.DeepEqual(existing.Spec, desired.Spec) {
+		return false
+	}
+	return equality.Semantic.DeepEqual(existing.Labels, desired.Labels)
+}
+
+// reconcilePodDisruptionBudget ensures the Schema Registry Deployment is
+// covered by the operator-managed PodDisruptionBudget. The PDB is replaced by
+// the operator whenever it drifts, deleted with the CR through its controller
+// owner reference, and never adopted from a foreign owner.
+func (r *StrimziSchemaRegistryReconciler) reconcilePodDisruptionBudget(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	logger logr.Logger,
+) error {
+	name := types.NamespacedName{Name: instance.Name + podDisruptionBudgetSuffix, Namespace: instance.Namespace}
+	existing := &policyv1.PodDisruptionBudget{}
+	getErr := r.Get(ctx, name, existing)
+
+	desired := buildPodDisruptionBudget(instance)
+	if err := ctrl.SetControllerReference(instance, desired, r.Scheme); err != nil {
+		logger.Error(err, "Failed to set StrimziSchemaRegistry instance as the owner and controller for PodDisruptionBudget")
+		return err
+	}
+
+	if errors.IsNotFound(getErr) {
+		logger.Info("Creating PodDisruptionBudget", "PodDisruptionBudget.Name", name.Name)
+		return r.Create(ctx, desired)
+	}
+	if getErr != nil {
+		return getErr
+	}
+	if _, err := r.ensureManagedBy(instance, existing, "PodDisruptionBudget", ownershipPolicyRejectUnowned); err != nil {
+		return err
+	}
+	if !podDisruptionBudgetsEqual(existing, desired) {
+		existing.Spec = desired.Spec
+		existing.Labels = desired.Labels
+		logger.Info("PodDisruptionBudget changed, updating", "PodDisruptionBudget.Name", name.Name)
+		return r.Update(ctx, existing)
+	}
+	return nil
+}
+
 // networkPolicyEnabled reports whether the optional NetworkPolicy should be
 // created for the Schema Registry pods.
 func networkPolicyEnabled(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) bool {
@@ -2130,24 +2218,11 @@ func buildNetworkPolicy(instance *strimziregistryoperatorv1beta1.StrimziSchemaRe
 					Ports: kafkaPortTargets,
 				},
 				{
-					// DNS resolution: the Schema Registry resolves the Kafka
-					// bootstrap service name via kube-dns. Without this rule
-					// the policy breaks name resolution in default-deny
-					// namespaces.
-					To: []networkingv1.NetworkPolicyPeer{
-						{
-							NamespaceSelector: &metav1.LabelSelector{
-								MatchLabels: map[string]string{
-									dnsNamespaceLabel: dnsNamespaceName,
-								},
-							},
-							PodSelector: &metav1.LabelSelector{
-								MatchLabels: map[string]string{
-									dnsPodLabel: dnsPodValue,
-								},
-							},
-						},
-					},
+					// DNS resolution: allow port 53 to any destination so
+					// cluster DNS keeps working in default-deny namespaces
+					// regardless of the DNS implementation, namespace or pod
+					// labels (kube-dns, custom CoreDNS, node-local DNS).
+					// Without this rule the policy breaks name resolution.
 					Ports: []networkingv1.NetworkPolicyPort{
 						{Protocol: &udp, Port: &dnsPortTarget},
 						{Protocol: &tcp, Port: &dnsPortTarget},
