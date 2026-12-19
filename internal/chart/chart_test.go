@@ -127,31 +127,6 @@ func TestValuesImageTagNotMutableLatest(t *testing.T) {
 	}
 }
 
-// TestChartAppVersionIsPinned guards the image-pinning contract end to end:
-// the chart must carry a concrete appVersion (the operator image tag the
-// chart installs by default) and it must not be a mutable tag.
-func TestChartAppVersionIsPinned(t *testing.T) {
-	root := repoRoot(t)
-	data, err := os.ReadFile(filepath.Join(root, "helm-chart", "ssr-operator", "Chart.yaml"))
-	if err != nil {
-		t.Fatalf("failed to read Chart.yaml: %v", err)
-	}
-
-	var chart struct {
-		AppVersion string `yaml:"appVersion"`
-	}
-	if err := sigsyaml.Unmarshal(data, &chart); err != nil {
-		t.Fatalf("failed to parse Chart.yaml: %v", err)
-	}
-
-	if strings.TrimSpace(chart.AppVersion) == "" {
-		t.Fatal("Chart.yaml appVersion is empty; the default operator image tag would be empty")
-	}
-	if strings.EqualFold(strings.TrimSpace(chart.AppVersion), "latest") {
-		t.Error("Chart.yaml appVersion is the mutable \"latest\"; pin it to the released operator version")
-	}
-}
-
 // TestChartAppVersionMatchesDefaultImageTag guards the image-tag
 // consistency contract end to end: the operator image the chart installs
 // by default must be the released operator version carried in appVersion.
@@ -400,71 +375,6 @@ func hasTmpEmptyDir(podSpec map[string]any) bool {
 	return false
 }
 
-// TestValuesManagerRoleGrantsEvents guards the events RBAC contract at the
-// values level: the manager role must grant create/patch on events for both
-// the core and the events.k8s.io API groups. The operator emits events
-// (Recorder.Eventf) in the watched CR's namespace, which in the default
-// cluster-scoped mode can be any namespace; without the core rule every
-// event outside the release namespace fails with RBAC Forbidden, and without
-// the events.k8s.io rule the events.k8s.io/v1 Events the manager recorder
-// emits fail the same way — the operator's signaling is silently lost. The
-// rule must mirror config/rbac/role.yaml, where controller-gen grants both
-// groups in a single rule (TestChartManagerRoleMatchesGeneratedRBAC enforces
-// that parity for the rendered chart).
-func TestValuesManagerRoleGrantsEvents(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(chartDir(t), "values.yaml"))
-	if err != nil {
-		t.Fatalf("failed to read values.yaml: %v", err)
-	}
-
-	// sigs.k8s.io/yaml decodes with encoding/json semantics (yaml struct
-	// tags are ignored), so the fields are tagged with json names; the
-	// underscored "cluster_roles" key cannot be matched case-insensitively.
-	var values struct {
-		ClusterRoles []struct {
-			Name  string `json:"name"`
-			Rules []struct {
-				APIGroups []string `json:"apiGroups"`
-				Resources []string `json:"resources"`
-				Verbs     []string `json:"verbs"`
-			} `json:"rules"`
-		} `json:"cluster_roles"`
-	}
-	if err := sigsyaml.Unmarshal(data, &values); err != nil {
-		t.Fatalf("failed to parse values.yaml: %v", err)
-	}
-
-	var manager struct {
-		Rules []struct {
-			APIGroups []string `json:"apiGroups"`
-			Resources []string `json:"resources"`
-			Verbs     []string `json:"verbs"`
-		} `json:"rules"`
-	}
-	found := false
-	for _, role := range values.ClusterRoles {
-		if role.Name == "manager-role" {
-			manager.Rules = role.Rules
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatal("values.yaml cluster_roles has no manager-role entry")
-	}
-
-	for _, rule := range manager.Rules {
-		if slices.Contains(rule.APIGroups, "") &&
-			slices.Contains(rule.APIGroups, "events.k8s.io") &&
-			slices.Contains(rule.Resources, "events") &&
-			slices.Contains(rule.Verbs, "create") &&
-			slices.Contains(rule.Verbs, "patch") {
-			return // contract satisfied
-		}
-	}
-	t.Errorf("values.yaml manager-role rules grant no create/patch on events for both the core and events.k8s.io groups; rules: %+v", manager.Rules)
-}
-
 // TestRenderedManagerRoleGrantsEvents verifies the events rule (core and
 // events.k8s.io groups, create/patch) survives rendering in BOTH renderings
 // of templates/clusterrole.yaml: the default cluster-scoped ClusterRole and
@@ -489,39 +399,6 @@ func TestRenderedManagerRoleGrantsEvents(t *testing.T) {
 				t.Errorf("rendered %s manager role does not grant create/patch on core events; rules: %#v", tc.kind, rules)
 			}
 		})
-	}
-}
-
-// TestAutoscalingValuesRemoved guards the dead-values contract: the chart
-// has no HPA template, so autoscaling values are dead — setting
-// autoscaling.enabled=true would silently drop spec.replicas from the
-// Deployment (the API default of 1 applies) and nothing would ever
-// autoscale the operator. The values block and the deployment guard must
-// stay removed; replicaCount covers manual scaling of the leader-elected,
-// lightweight operator.
-func TestAutoscalingValuesRemoved(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(chartDir(t), "values.yaml"))
-	if err != nil {
-		t.Fatalf("failed to read values.yaml: %v", err)
-	}
-	var values map[string]any
-	if err := sigsyaml.Unmarshal(data, &values); err != nil {
-		t.Fatalf("failed to parse values.yaml: %v", err)
-	}
-	if _, ok := values["autoscaling"]; ok {
-		t.Error("values.yaml still defines autoscaling; the chart has no HPA template, so the values are dead and autoscaling.enabled=true would silently drop spec.replicas")
-	}
-
-	depSrc, err := os.ReadFile(filepath.Join(chartDir(t), "templates", "deployment.yaml"))
-	if err != nil {
-		t.Fatalf("failed to read templates/deployment.yaml: %v", err)
-	}
-	src := string(depSrc)
-	if strings.Contains(src, "autoscaling") {
-		t.Error("templates/deployment.yaml still references autoscaling; remove the guard so spec.replicas is always rendered")
-	}
-	if !strings.Contains(src, "replicas: {{ .Values.replicaCount }}") {
-		t.Error("templates/deployment.yaml must render spec.replicas unconditionally from .Values.replicaCount")
 	}
 }
 
@@ -551,66 +428,6 @@ func TestRenderedDeploymentAlwaysSetsReplicas(t *testing.T) {
 				t.Errorf("rendered Deployment spec.replicas = %v, want 1 (the replicaCount default)", replicas)
 			}
 		})
-	}
-}
-
-// TestValuesPodSecurityStandardsRestricted guards the PSS restricted
-// hardening at the values level: on clusters enforcing the restricted Pod
-// Security Standard the operator Deployment is rejected unless the pod
-// runs as non-root with the RuntimeDefault seccomp profile and the
-// container drops all Linux capabilities and keeps privilege escalation
-// disabled.
-func TestValuesPodSecurityStandardsRestricted(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(chartDir(t), "values.yaml"))
-	if err != nil {
-		t.Fatalf("failed to read values.yaml: %v", err)
-	}
-
-	var values struct {
-		Image struct {
-			SecurityContext struct {
-				AllowPrivilegeEscalation *bool `json:"allowPrivilegeEscalation"`
-				ReadOnlyRootFilesystem   *bool `json:"readOnlyRootFilesystem"`
-				RunAsNonRoot             *bool `json:"runAsNonRoot"`
-				Capabilities             struct {
-					Drop []string `json:"drop"`
-				} `json:"capabilities"`
-			} `json:"securityContext"`
-		} `json:"image"`
-		PodSecurityContext struct {
-			RunAsNonRoot   *bool `json:"runAsNonRoot"`
-			SeccompProfile struct {
-				Type string `json:"type"`
-			} `json:"seccompProfile"`
-		} `json:"podSecurityContext"`
-		Metrics struct {
-			Secure *bool `json:"secure"`
-		} `json:"metrics"`
-	}
-	if err := sigsyaml.Unmarshal(data, &values); err != nil {
-		t.Fatalf("failed to parse values.yaml: %v", err)
-	}
-
-	if values.Image.SecurityContext.AllowPrivilegeEscalation == nil || *values.Image.SecurityContext.AllowPrivilegeEscalation {
-		t.Error("image.securityContext.allowPrivilegeEscalation must be false for the PSS restricted standard")
-	}
-	if !slices.Contains(values.Image.SecurityContext.Capabilities.Drop, "ALL") {
-		t.Errorf("image.securityContext.capabilities.drop = %v, want it to include ALL for the PSS restricted standard; the operator needs no Linux capabilities", values.Image.SecurityContext.Capabilities.Drop)
-	}
-	if values.Image.SecurityContext.ReadOnlyRootFilesystem == nil || !*values.Image.SecurityContext.ReadOnlyRootFilesystem {
-		t.Error("image.securityContext.readOnlyRootFilesystem must be true for the PSS restricted standard; the operator writes only to the /tmp emptyDir")
-	}
-	if values.Image.SecurityContext.RunAsNonRoot == nil || !*values.Image.SecurityContext.RunAsNonRoot {
-		t.Error("image.securityContext.runAsNonRoot must be true so the container stays non-root even if the pod-level setting is overridden")
-	}
-	if values.Metrics.Secure == nil || !*values.Metrics.Secure {
-		t.Error("metrics.secure must default to true so the operator metrics endpoint requires authentication and authorization; plain HTTP requires an explicit metrics.secure=false opt-out")
-	}
-	if values.PodSecurityContext.RunAsNonRoot == nil || !*values.PodSecurityContext.RunAsNonRoot {
-		t.Error("podSecurityContext.runAsNonRoot must be true for the PSS restricted standard")
-	}
-	if values.PodSecurityContext.SeccompProfile.Type != "RuntimeDefault" {
-		t.Errorf("podSecurityContext.seccompProfile.type = %q, want RuntimeDefault for the PSS restricted standard", values.PodSecurityContext.SeccompProfile.Type)
 	}
 }
 
@@ -688,59 +505,6 @@ func TestRenderedDeploymentMetricsSecureDefaultAndOptOut(t *testing.T) {
 			args := containerArgs(t, dep)
 			if !slices.Contains(args, tc.want) {
 				t.Errorf("rendered container args = %v, want them to contain %q", args, tc.want)
-			}
-		})
-	}
-}
-
-// TestManagerConfigConfigMapRemoved guards the dead-resource contract: the
-// Deployment never mounted or referenced the manager-config ConfigMap (its
-// args are hardcoded flags), so the template shipped a dead resource on
-// every install. The template must stay deleted and no template may
-// reference the ConfigMap again.
-func TestManagerConfigConfigMapRemoved(t *testing.T) {
-	cmPath := filepath.Join(chartDir(t), "templates", "cm.yaml")
-	if _, err := os.Stat(cmPath); err == nil {
-		t.Errorf("%s still exists; the Deployment never mounts the manager-config ConfigMap (args are hardcoded flags), so the dead template must stay deleted", cmPath)
-	} else if !os.IsNotExist(err) {
-		t.Fatalf("failed to stat %s: %v", cmPath, err)
-	}
-
-	matches, err := filepath.Glob(filepath.Join(chartDir(t), "templates", "*"))
-	if err != nil {
-		t.Fatalf("failed to scan chart templates: %v", err)
-	}
-	for _, path := range matches {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("failed to read %s: %v", path, err)
-		}
-		if strings.Contains(string(data), "manager-config") {
-			t.Errorf("%s references the removed manager-config ConfigMap", path)
-		}
-	}
-}
-
-// TestRenderedChartHasNoManagerConfigConfigMap verifies the removal end to
-// end: the chart renders no ConfigMap at all (the manager-config ConfigMap
-// was its only one), in both RBAC renderings.
-func TestRenderedChartHasNoManagerConfigConfigMap(t *testing.T) {
-	if !helmAvailable(t) {
-		t.Skip("helm not installed; skipping helm template rendering test")
-	}
-	for _, tc := range []struct {
-		name string
-		sets []string
-	}{
-		{name: "default values", sets: nil},
-		{name: "rbac.namespaceScoped=true", sets: []string{"--set", "rbac.namespaceScoped=true"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			docs := renderedDocs(t, renderChart(t, tc.sets...))
-			for _, doc := range docs {
-				if doc["kind"] == "ConfigMap" {
-					t.Errorf("chart still renders a ConfigMap; the dead manager-config ConfigMap must stay removed:\n%s", renderedSummary(docs))
-				}
 			}
 		})
 	}

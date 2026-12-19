@@ -48,8 +48,8 @@ import (
 // operator-owned secret after it is deleted.
 //
 // Convergence is bounded at 20 seconds (and the negative control at 3
-// seconds), well below the H-3 60-second requeue, so only a watch-driven
-// enqueue can explain the result.
+// seconds), well below the 60-second fallback requeue, so only a
+// watch-driven enqueue can explain the result.
 var _ = Describe("Kafka CR watch pipeline (T-2)", func() {
 	const (
 		namespacePrefix = "test-kafka-watch"
