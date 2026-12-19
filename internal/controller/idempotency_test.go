@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -58,7 +57,6 @@ var _ = Describe("Reconcile idempotency in steady state (C-4)", func() {
 		}}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		registryKey = types.NamespacedName{Name: registryName, Namespace: namespace.Name}
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 	})
 
 	AfterEach(func() {
@@ -71,7 +69,6 @@ var _ = Describe("Reconcile idempotency in steady state (C-4)", func() {
 			_ = k8sClient.Delete(ctx, found)
 		}
 		_ = k8sClient.Delete(ctx, namespace)
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("performs no writes when reconciling an already settled CR", func() {

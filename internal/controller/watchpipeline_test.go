@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"os"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -139,8 +138,6 @@ var _ = Describe("KafkaUser secret watch pipeline", func() {
 		}
 		Expect(k8sClient.Create(ctx, userSecret)).To(Succeed())
 
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 		By("Creating the StrimziSchemaRegistry CR in SASL_PLAINTEXT mode")
 		resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 			ObjectMeta: metav1.ObjectMeta{
@@ -194,7 +191,6 @@ var _ = Describe("KafkaUser secret watch pipeline", func() {
 			_ = k8sClient.Delete(ctx, found)
 		}
 		_ = k8sClient.Delete(ctx, namespace)
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("updates the saslUserSecretVersion annotation when the KafkaUser secret rotates", func() {
@@ -295,8 +291,6 @@ var _ = Describe("Service ClusterIP to NodePort transition", func() {
 		}
 		Expect(k8sClient.Status().Update(ctx, updatedCluster)).To(Succeed())
 
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 		By("Creating the StrimziSchemaRegistry CR with the default ClusterIP Service")
 		resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 			ObjectMeta: metav1.ObjectMeta{
@@ -354,7 +348,6 @@ var _ = Describe("Service ClusterIP to NodePort transition", func() {
 			_ = k8sClient.Delete(ctx, found)
 		}
 		_ = k8sClient.Delete(ctx, namespace)
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("transitions the Service to NodePort and preserves the allocation when un-pinned", func() {

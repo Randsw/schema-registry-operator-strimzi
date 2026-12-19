@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -164,12 +163,10 @@ var _ = Describe("Managed object ownership (T-7)", func() {
 		if namespace != nil {
 			_ = k8sClient.Delete(ctx, namespace)
 		}
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("owns the Deployment, Service, NetworkPolicy, -jks and -tls secrets", func() {
 		nsName := newNamespace("test-ownership-generated-tls")
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 
 		createKafka(nsName, "tls", true)
 
@@ -256,7 +253,6 @@ var _ = Describe("Managed object ownership (T-7)", func() {
 
 	It("owns the derived JKS secret converted from a user-provided PEM TLS secret", func() {
 		nsName := newNamespace("test-ownership-user-tls")
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 
 		createKafka(nsName, "plain", false)
 

@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -89,8 +88,6 @@ var _ = Describe("CR deletion without a finalizer (T-10)", func() {
 		}
 		Expect(k8sClient.Status().Update(ctx, created)).To(Succeed())
 
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 		Expect(k8sClient.Create(ctx, &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      registryName,
@@ -110,7 +107,6 @@ var _ = Describe("CR deletion without a finalizer (T-10)", func() {
 
 	AfterEach(func() {
 		_ = k8sClient.Delete(ctx, namespace)
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("finalizes the CR without any operator running", func() {

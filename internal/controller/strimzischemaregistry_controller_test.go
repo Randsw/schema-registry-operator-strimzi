@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"os"
 	"strconv"
 	"time"
 
@@ -145,7 +144,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			Expect(k8sClient.Create(ctx, customTLSSecret)).To(Succeed())
 
 			By("Setting the Image ENV VAR")
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 
 			By("Creating StrimziSchemaRegistry with custom TLSSecretName")
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
@@ -167,7 +165,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should use the custom TLS secret without creating a new one", func() {
@@ -239,9 +236,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, namespace)
 			})
 
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-			DeferCleanup(func() { _ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE") })
-
 			By("Creating minimal prerequisites (KafkaUser + secrets but no Kafka cluster)")
 			kafkaUser := &kafka.KafkaUser{
 				ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: namespace.Name, Labels: map[string]string{"strimzi.io/cluster": "kafka-cluster"}},
@@ -302,9 +296,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				}
 				_ = k8sClient.Delete(ctx, namespace)
 			})
-
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-			DeferCleanup(func() { _ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE") })
 
 			By("Creating Kafka cluster and CA secrets but not the user secret")
 			cluster := &kafka.Kafka{
@@ -391,9 +382,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, namespace)
 			})
 
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-			DeferCleanup(func() { _ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE") })
-
 			By("Creating Kafka cluster and user secret but not cluster CA secrets")
 			cluster := &kafka.Kafka{
 				ObjectMeta: metav1.ObjectMeta{Name: "kafka-cluster", Namespace: namespace.Name},
@@ -477,7 +465,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			Expect(err).To(Not(HaveOccurred()))
 
 			By("Setting the Image ENV VAR")
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 		})
 
 		AfterEach(func() {
@@ -489,7 +476,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should not add a finalizer and delete without operator involvement", func() {
@@ -604,7 +590,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: namespace.Name}, Data: map[string][]byte{"ca.crt": []byte(testCA.CACertPEM), "user.crt": []byte(userCert.UserCertPEM), "user.key": []byte(userCert.UserKeyPEM), "user.p12": userCert.PKCS12Data, "user.password": []byte(userCert.Password)}})).To(Succeed())
 
 			By("Setting the Image ENV VAR")
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 
 			By("Creating StrimziSchemaRegistry with minimal spec (empty CompatibilityLevel, SecurityProtocol, Listener)")
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
@@ -627,7 +612,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should apply correct default values for CompatibilityLevel, SecurityProtocol, and Listener", func() {
@@ -759,7 +743,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: namespace.Name}, Data: map[string][]byte{"ca.crt": []byte(testCA.CACertPEM), "user.crt": []byte(userCert.UserCertPEM), "user.key": []byte(userCert.UserKeyPEM), "user.p12": userCert.PKCS12Data, "user.password": []byte(userCert.Password)}})).To(Succeed())
 
 			By("Setting the Image ENV VAR")
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 
 			By("Creating StrimziSchemaRegistry")
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
@@ -782,7 +765,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should update the deployment when CompatibilityLevel changes", func() {
@@ -920,7 +902,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: namespace.Name}, Data: map[string][]byte{"ca.crt": []byte(testCA.CACertPEM), "user.crt": []byte(userCert.UserCertPEM), "user.key": []byte(userCert.UserKeyPEM), "user.p12": userCert.PKCS12Data, "user.password": []byte(userCert.Password)}})).To(Succeed())
 
 			By("Setting the Image ENV VAR")
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 
 			By("Creating StrimziSchemaRegistry")
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
@@ -943,7 +924,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should update the deployment when KafkastoreTopicReplicationFactor changes", func() {
@@ -1076,7 +1056,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: namespace.Name}, Data: map[string][]byte{"ca.crt": []byte(testCA.CACertPEM), "user.crt": []byte(userCert.UserCertPEM), "user.key": []byte(userCert.UserKeyPEM), "user.p12": userCert.PKCS12Data, "user.password": []byte(userCert.Password)}})).To(Succeed())
 
 			By("Setting the Image ENV VAR")
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 
 			By("Creating StrimziSchemaRegistry with initial image")
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
@@ -1099,7 +1078,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should update the deployment when the container resources change", func() {
@@ -1232,7 +1210,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: namespace.Name}, Data: map[string][]byte{"ca.crt": []byte(testCA.CACertPEM), "user.crt": []byte(userCert.UserCertPEM), "user.key": []byte(userCert.UserKeyPEM), "user.p12": userCert.PKCS12Data, "user.password": []byte(userCert.Password)}})).To(Succeed())
 
 			By("Setting the Image ENV VAR")
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 
 			By("Creating StrimziSchemaRegistry with SecureHTTP=true")
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
@@ -1253,7 +1230,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should update the service ports when SecureHTTP changes from true to false", func() {
@@ -1392,7 +1368,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: namespace.Name}, Data: map[string][]byte{"ca.crt": []byte(testCA.CACertPEM), "user.crt": []byte(userCert.UserCertPEM), "user.key": []byte(userCert.UserKeyPEM), "user.p12": userCert.PKCS12Data, "user.password": []byte(userCert.Password)}})).To(Succeed())
 
 			By("Setting the Image ENV VAR")
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 
 			By("Creating StrimziSchemaRegistry with SecureHTTP=true")
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
@@ -1417,7 +1392,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should create TLS secret on first reconcile and update it when cluster CA cert changes", func() {
@@ -1566,7 +1540,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: namespace.Name}, Data: map[string][]byte{"ca.crt": []byte(testCA.CACertPEM), "user.crt": []byte(userCert.UserCertPEM), "user.key": []byte(userCert.UserKeyPEM), "user.p12": userCert.PKCS12Data, "user.password": []byte(userCert.Password)}})).To(Succeed())
 
 			By("Setting the Image ENV VAR")
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 
 			By("Creating StrimziSchemaRegistry with SecureHTTP=true")
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
@@ -1593,7 +1566,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should update deployment without creating or deleting secrets", func() {
@@ -1726,8 +1698,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				},
 			})).To(Succeed())
 
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 				ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: SchemaRegistryName, Labels: map[string]string{"strimzi.io/cluster": "kafka-cluster"}},
 				Spec: strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec{
@@ -1751,7 +1721,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should produce SASL env vars and a truststore-only JKS secret", func() {
@@ -1854,8 +1823,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				},
 			})).To(Succeed())
 
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 				ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: SchemaRegistryName, Labels: map[string]string{"strimzi.io/cluster": "kafka-cluster"}},
 				Spec: strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec{
@@ -1879,7 +1846,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should produce SASL env vars with no JKS secret and no TLS env", func() {
@@ -1963,8 +1929,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			updateCluster.Status = status
 			Expect(k8sClient.Status().Update(ctx, updateCluster)).To(Succeed())
 
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 				ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: SchemaRegistryName, Labels: map[string]string{"strimzi.io/cluster": "kafka-cluster"}},
 				Spec: strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec{
@@ -1988,7 +1952,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should reconcile with no TLS/SASL env and no JKS secret", func() {
@@ -2076,8 +2039,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, kafkaUser)).To(Succeed())
 
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 				ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: SchemaRegistryName, Labels: map[string]string{"strimzi.io/cluster": "kafka-cluster"}},
 				Spec: strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec{
@@ -2101,7 +2062,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should report the auth-type mismatch as terminal InvalidSpec", func() {
@@ -2163,8 +2123,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			}
 			Expect(k8sClient.Status().Update(ctx, updateCluster)).To(Succeed())
 
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      namespaceName,
@@ -2198,7 +2156,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespaceName}})
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should not rewrite status when it is unchanged", func() {
@@ -2292,8 +2249,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			}
 			Expect(k8sClient.Status().Update(ctx, updateCluster)).To(Succeed())
 
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 				ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: SchemaRegistryName, Labels: map[string]string{"strimzi.io/cluster": "kafka-cluster"}},
 				Spec: strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec{
@@ -2322,7 +2277,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should render configuration entries as env vars and update the hash when the map changes", func() {
@@ -2412,8 +2366,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			}
 			Expect(k8sClient.Status().Update(ctx, updateCluster)).To(Succeed())
 
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 				ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: SchemaRegistryName, Labels: map[string]string{"strimzi.io/cluster": "kafka-cluster"}},
 				Spec: strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec{
@@ -2442,7 +2394,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should create the service with passthrough metadata and a NetworkPolicy", func() {
@@ -2541,9 +2492,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			}
 			Expect(k8sClient.Status().Update(ctx, updateCluster)).To(Succeed())
 
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-			DeferCleanup(func() { _ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE") })
-
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 				ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: SchemaRegistryName, Labels: map[string]string{"strimzi.io/cluster": "kafka-cluster"}},
 				Spec: strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec{
@@ -2641,9 +2589,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			}
 			Expect(k8sClient.Status().Update(ctx, updateCluster)).To(Succeed())
 
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-			DeferCleanup(func() { _ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE") })
-
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 				ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: SchemaRegistryName, Labels: map[string]string{"strimzi.io/cluster": "kafka-cluster"}},
 				Spec: strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec{
@@ -2740,8 +2685,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				Data:       map[string][]byte{"ca.crt": []byte(clusterCA.CACertPEM)},
 			})).To(Succeed())
 
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 				ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: SchemaRegistryName, Labels: map[string]string{"strimzi.io/cluster": "kafka-cluster"}},
 				Spec: strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec{
@@ -2766,7 +2709,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should mount the truststore and set client auth env vars", func() {
@@ -2871,9 +2813,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				Data:       map[string][]byte{"ca.crt": []byte(clusterCA.CACertPEM)},
 			})).To(Succeed())
 
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-			DeferCleanup(func() { _ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE") })
-
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 				ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName, Namespace: SchemaRegistryName, Labels: map[string]string{"strimzi.io/cluster": "kafka-cluster"}},
 				Spec: strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec{
@@ -2949,7 +2888,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 
 		BeforeEach(func() {
 			Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 
 			cluster := &kafka.Kafka{
 				ObjectMeta: metav1.ObjectMeta{Name: "kafka-cluster", Namespace: SchemaRegistryName},
@@ -3019,7 +2957,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should convert the PEM secret and mount the derived JKS secret", func() {
@@ -3192,7 +3129,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 
 		BeforeEach(func() {
 			Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 
 			By("Creating a strimzi kafka cluster with a tls listener")
 			cluster := &kafka.Kafka{
@@ -3277,7 +3213,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, namespace)
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should set Ready=False with the DependencyNotReady reason and requeue", func() {
@@ -3326,7 +3261,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 
 			namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: specNamespace}}
 			Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 
 			By("Creating strimzi kafka cluster")
 			cluster := &kafka.Kafka{
@@ -3429,7 +3363,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: specNamespace}})
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should set Ready=False with the InvalidTLSSecret reason and not create the Deployment", func() {
@@ -3709,7 +3642,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			}
 			Expect(k8sClient.Status().Update(ctx, updateCluster)).To(Succeed())
 
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 			Expect(k8sClient.Create(ctx, newCR("confluentinc/cp-schema-registry:7.6.1"))).To(Succeed())
 		})
 
@@ -3723,7 +3655,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespaceName}})
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should update the Deployment in place when the image changes", func() {
@@ -3910,8 +3841,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				},
 			})).To(Succeed())
 
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 			resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 				ObjectMeta: metav1.ObjectMeta{Name: namespaceName, Namespace: namespaceName, Labels: map[string]string{"strimzi.io/cluster": "kafka-cluster"}},
 				Spec: strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec{
@@ -3934,7 +3863,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespaceName}})
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should renew the -tls secret and roll the Deployment after the cluster CA rotates", func() {
@@ -4048,7 +3976,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespaceName}})).To(Succeed())
 
 			By("Setting the Image ENV VAR")
-			Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 		})
 
 		AfterEach(func() {
@@ -4060,7 +3987,6 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 				_ = k8sClient.Delete(ctx, found)
 			}
 			_ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespaceName}})
-			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
 		It("should delete a CR that carries only the legacy finalizer", func() {

@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sync"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -147,8 +146,6 @@ var _ = Describe("Mid-reconcile conflict retry (T-3)", func() {
 			Data:       map[string][]byte{"ca.key": []byte(clusterCA.CAKeyPEM)},
 		})).To(Succeed())
 
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 		By("Creating the StrimziSchemaRegistry CR")
 		Expect(k8sClient.Create(ctx, &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 			ObjectMeta: metav1.ObjectMeta{
@@ -174,7 +171,6 @@ var _ = Describe("Mid-reconcile conflict retry (T-3)", func() {
 			_ = k8sClient.Delete(ctx, found)
 		}
 		_ = k8sClient.Delete(ctx, namespace)
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("retries the Deployment update after a conflict and never regresses the rollout marker", func() {

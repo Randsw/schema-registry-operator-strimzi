@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -79,11 +78,6 @@ func TestReconcileTerminalInvalidStorageTopic(t *testing.T) {
 	r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme, Recorder: recorder}
 	ctx := context.Background()
 	key := types.NamespacedName{Name: inst.Name, Namespace: inst.Namespace}
-
-	if err := os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator"); err != nil {
-		t.Fatalf("failed to set the operator image env var: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE") })
 
 	result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	if err != nil {

@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
 
@@ -66,11 +65,6 @@ func TestRapidGenerationChurnSingleRollout(t *testing.T) {
 	ctx := context.Background()
 	key := types.NamespacedName{Name: inst.Name, Namespace: inst.Namespace}
 	depKey := types.NamespacedName{Name: inst.Name + deploySuffix, Namespace: inst.Namespace}
-
-	if err := os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator"); err != nil {
-		t.Fatalf("failed to set the operator image env var: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE") })
 
 	logStep := func(msg string) { t.Log(msg) }
 	logStep("creating the initial Deployment")

@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -497,7 +496,6 @@ var _ = Describe("Operator-managed REST API TLS expiry renewal (F2)", func() {
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		registryKey = types.NamespacedName{Name: registryName, Namespace: namespace.Name}
 		originalThreshold = tlsCertRenewalThreshold
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 	})
 
 	AfterEach(func() {
@@ -511,7 +509,6 @@ var _ = Describe("Operator-managed REST API TLS expiry renewal (F2)", func() {
 			_ = k8sClient.Delete(ctx, found)
 		}
 		_ = k8sClient.Delete(ctx, namespace)
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("renews an expiring certificate and rolls the deployment through Reconcile", func() {

@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -60,7 +59,6 @@ var _ = Describe("Reconcile with a missing KafkaUser SCRAM credential secret (C-
 		}}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		registryKey = types.NamespacedName{Name: registryName, Namespace: namespace.Name}
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 	})
 
 	AfterEach(func() {
@@ -73,7 +71,6 @@ var _ = Describe("Reconcile with a missing KafkaUser SCRAM credential secret (C-
 			_ = k8sClient.Delete(ctx, found)
 		}
 		_ = k8sClient.Delete(ctx, namespace)
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("surfaces the missing credential secret, creates nothing, then converges", func() {
