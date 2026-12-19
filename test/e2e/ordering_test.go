@@ -31,6 +31,9 @@ var _ = Describe("StrimziSchemaRegistry e2e Kafka not ready at install scenario"
 	})
 
 	AfterAll(func() {
+		if os.Getenv("E2E_ORDERING_SCENARIO") != "true" {
+			return
+		}
 		ctx := context.Background()
 		fixture.delete(ctx)
 		// Best-effort cleanup of the Kafka resources applied by this spec.

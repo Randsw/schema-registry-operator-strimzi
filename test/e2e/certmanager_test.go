@@ -46,6 +46,9 @@ var _ = Describe("StrimziSchemaRegistry e2e cert-manager installation scenario",
 	)
 
 	BeforeAll(func() {
+		if os.Getenv("E2E_CERT_MANAGER") != "true" {
+			return
+		}
 		fixture = newRegistryFixture("cert-manager")
 		var err error
 		testCA, err = testutil.GenerateTestCA()
@@ -58,6 +61,9 @@ var _ = Describe("StrimziSchemaRegistry e2e cert-manager installation scenario",
 	})
 
 	AfterAll(func() {
+		if os.Getenv("E2E_CERT_MANAGER") != "true" {
+			return
+		}
 		ctx := context.Background()
 		deleteRegistryCRFor(ctx, fixture.Name, readyTimeout)
 		issuer := &unstructured.Unstructured{}

@@ -35,6 +35,9 @@ var _ = Describe("StrimziSchemaRegistry e2e insufficient ACL scenario", Ordered,
 	)
 
 	BeforeAll(func() {
+		if os.Getenv("E2E_ACL_SCENARIO") != "true" {
+			return
+		}
 		fixture = newRegistryFixture("acl")
 		var err error
 		ca, err = fetchClusterCA(context.Background())
@@ -42,6 +45,9 @@ var _ = Describe("StrimziSchemaRegistry e2e insufficient ACL scenario", Ordered,
 	})
 
 	AfterAll(func() {
+		if os.Getenv("E2E_ACL_SCENARIO") != "true" {
+			return
+		}
 		ctx := context.Background()
 		fixture.delete(ctx)
 		fixture.deleteKafkaUser(ctx)
