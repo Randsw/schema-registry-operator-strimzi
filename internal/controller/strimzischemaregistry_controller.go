@@ -693,6 +693,38 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	if err != nil {
 		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
 	}
+	result, done, err = r.convergeSupportingResources(ctx, instance, origStatus, logger)
+	if done {
+		return result, err
+	}
+	r.updateInstanceCountMetric(ctx)
+	// When an operator-managed REST API TLS secret is in use, schedule a
+	// periodic recheck so handleTLSCertExpiry runs even if no watch event
+	// ever fires again; otherwise a certificate could expire silently. A
+	// failed REST serving check schedules its own shorter jittered requeue so
+	// Serving=False is re-checked even without an external event.
+	requeueAfter := time.Duration(0)
+	if servingNeedsRecheck {
+		requeueAfter = jitteredRecheckInterval(servingRecheckInterval)
+	}
+	if tlsRecheck > 0 && (requeueAfter == 0 || tlsRecheck < requeueAfter) {
+		requeueAfter = tlsRecheck
+	}
+	if requeueAfter > 0 {
+		return ctrl.Result{RequeueAfter: requeueAfter}, nil
+	}
+	return ctrl.Result{}, nil
+}
+
+// convergeSupportingResources reconciles the Service, NetworkPolicy and
+// PodDisruptionBudget after the Deployment status has been updated.
+func (r *StrimziSchemaRegistryReconciler) convergeSupportingResources(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
+	logger logr.Logger,
+) (ctrl.Result, bool, error) {
+	var err error
 	// Creating service for deployment
 	foundSvc := &v1.Service{}
 	err = r.Get(ctx, types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}, foundSvc)
@@ -700,21 +732,24 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		svc, err := r.createService(instance, logger)
 		if err != nil {
 			logger.Error(err, "Failed to create service")
-			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return res, true, err
 		}
 		err = r.Create(ctx, svc)
 		if err != nil {
 			logger.Error(err, "Failed to create new Service", "Service.Namespace", svc.Namespace, "Service.Name", svc.Name)
-			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return res, true, err
 		}
 		// Service created successfully - return and requeue
 		logger.Info("Service created successfully", "Service.Name", svc.Name, "Service.Namespace", svc.Namespace)
 		// keep the gauge correct on the early-return path too.
 		r.updateInstanceCountMetric(ctx)
-		return ctrl.Result{RequeueAfter: time.Second}, nil
+		return ctrl.Result{RequeueAfter: time.Second}, true, nil
 	} else if err != nil {
 		logger.Error(err, "Failed to get Service")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return res, true, err
 	}
 
 	serviceBase := foundSvc.DeepCopy()
@@ -725,14 +760,16 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	serviceAdopted, err := r.ensureManagedBy(instance, foundSvc, "Service", ownershipPolicyAdoptUnowned)
 	if err != nil {
 		logger.Error(err, "Refusing to adopt or modify the Service")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return res, true, err
 	}
 
 	// Service exists — reconcile spec changes (e.g., SecureHTTP changed)
 	desiredSvc, err := r.createService(instance, logger)
 	if err != nil {
 		logger.Error(err, "Failed to create desired service spec")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return res, true, err
 	}
 
 	serviceChanged := serviceSpecDrifted(foundSvc, desiredSvc)
@@ -758,7 +795,8 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		err = r.Patch(ctx, foundSvc, client.MergeFrom(serviceBase))
 		if err != nil {
 			logger.Error(err, "Failed to update service after spec change")
-			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return res, true, err
 		}
 		if serviceAdopted {
 			logger.Info("Service adopted and updated", "Service.Name", instance.Name, "Service.Namespace", instance.Namespace)
@@ -772,39 +810,25 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		}
 		// keep the gauge correct on the early-return path too.
 		r.updateInstanceCountMetric(ctx)
-		return ctrl.Result{RequeueAfter: time.Second}, nil
+		return ctrl.Result{RequeueAfter: time.Second}, true, nil
 	}
 
 	// Reconcile the optional NetworkPolicy for the Schema Registry pods.
 	if err = r.reconcileNetworkPolicy(ctx, instance, logger); err != nil {
 		logger.Error(err, "Failed to reconcile NetworkPolicy")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return res, true, err
 	}
 
 	// Reconcile the PodDisruptionBudget protecting the Schema Registry pod
 	// replicas during voluntary disruptions such as node drains.
 	if err = r.reconcilePodDisruptionBudget(ctx, instance, logger); err != nil {
 		logger.Error(err, "Failed to reconcile PodDisruptionBudget")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return res, true, err
 	}
 
-	r.updateInstanceCountMetric(ctx)
-	// When an operator-managed REST API TLS secret is in use, schedule a
-	// periodic recheck so handleTLSCertExpiry runs even if no watch event
-	// ever fires again; otherwise a certificate could expire silently. A
-	// failed REST serving check schedules its own shorter jittered requeue so
-	// Serving=False is re-checked even without an external event.
-	requeueAfter := time.Duration(0)
-	if servingNeedsRecheck {
-		requeueAfter = jitteredRecheckInterval(servingRecheckInterval)
-	}
-	if tlsRecheck > 0 && (requeueAfter == 0 || tlsRecheck < requeueAfter) {
-		requeueAfter = tlsRecheck
-	}
-	if requeueAfter > 0 {
-		return ctrl.Result{RequeueAfter: requeueAfter}, nil
-	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, false, nil
 }
 
 // convergeWorkload creates or updates the Deployment, then runs the secret,
