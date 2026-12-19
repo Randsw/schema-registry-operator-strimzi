@@ -1,3 +1,9 @@
+## [1.25.0](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.24.0...1.25.0) (2026-12-19)
+
+### 🚀 Features
+
+* phase 5 maintainability and status surfacing ([#390](https://github.com/Randsw/schema-registry-operator-strimzi/issues/390)) ([9cdade5](https://github.com/Randsw/schema-registry-operator-strimzi/commit/9cdade5bb4483a72394a9bf9ab4bd613196bb0a7))
+
 ## [1.24.0](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.23.3...1.24.0) (2026-12-19)
 
 ### 🧪 Tests
