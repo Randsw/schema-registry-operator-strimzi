@@ -114,7 +114,7 @@ func GenerateTestCA() (*TestCA, error) {
 // The generated user cert has:
 //   - 2048-bit RSA key
 //   - CommonName: "confluent-schema-registry"
-//   - DNSNames: ["confluent-schema-registry", "confluent-schema-registry.svc", ...]
+//   - DNSNames: ["confluent-schema-registry", "confluent-schema-registry.svc",...]
 //   - Validity: 1 year
 //   - KeyUsage: DigitalSignature | KeyEncipherment
 //   - ExtKeyUsage: ServerAuth
