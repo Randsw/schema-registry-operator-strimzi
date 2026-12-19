@@ -73,6 +73,12 @@ type CertificateConfig struct {
 // +kubebuilder:validation:XValidation:rule="!(has(self.replicas) && self.replicas > 1 && self.securehttp)",message="spec.replicas > 1 with spec.securehttp is temporarily unsupported: a secure self-contained peer identity and trust model is not implemented yet",fieldPath=".replicas"
 // +kubebuilder:validation:XValidation:rule="!(has(self.certificate) && has(self.tlssecretname) && self.tlssecretname.size() > 0)",message="spec.certificate and spec.tlssecretname are mutually exclusive: choose operator-managed cert-manager issuance or a user-provided TLS secret",fieldPath=".certificate"
 // +kubebuilder:validation:XValidation:rule="!has(self.certificate) || self.securehttp",message="spec.certificate requires spec.securehttp: cert-manager issues the REST API serving certificate",fieldPath=".certificate"
+// +kubebuilder:validation:XValidation:rule="has(self.template.spec.containers) && self.template.spec.containers.size() > 0",message="spec.template.spec.containers must contain the Schema Registry container",fieldPath=".template.spec.containers"
+// +kubebuilder:validation:XValidation:rule="has(self.template.spec.containers) && self.template.spec.containers.size() > 0 && size(self.template.spec.containers[0].image) > 0",message="spec.template.spec.containers[0].image is required",fieldPath=".template.spec.containers"
+// +kubebuilder:validation:XValidation:rule="!has(self.template.spec.hostNetwork) || !self.template.spec.hostNetwork",message="spec.template.spec.hostNetwork is not allowed: the Schema Registry pod must not share the host network namespace",fieldPath=".template.spec.hostNetwork"
+// +kubebuilder:validation:XValidation:rule="!has(self.template.spec.containers) || self.template.spec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)",message="spec.template.spec.containers must not set securityContext.privileged=true",fieldPath=".template.spec.containers"
+// +kubebuilder:validation:XValidation:rule="!has(self.template.spec.initContainers) || self.template.spec.initContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)",message="spec.template.spec.initContainers must not set securityContext.privileged=true",fieldPath=".template.spec.initContainers"
+// +kubebuilder:validation:XValidation:rule="!has(self.template.spec.volumes) || self.template.spec.volumes.all(v, !has(v.hostPath))",message="spec.template.spec.volumes must not use hostPath volumes",fieldPath=".template.spec.volumes"
 type StrimziSchemaRegistrySpec struct {
 	// Listener name for Kafka cluster (defaults to "tls")
 	// +kubebuilder:default="tls"
@@ -186,8 +192,11 @@ type StrimziSchemaRegistrySpec struct {
 	KafkastoreTopic string `json:"kafkastoretopic,omitempty"`
 
 	// KafkastoreTopicReplicationFactor is the replication factor for the Kafka
-	// topic used by Schema Registry. When unset, the Schema Registry built-in
-	// default (3) is preserved. Set to 1 for small or single-node clusters.
+	// topic used by Schema Registry. When set it must not exceed the number of
+	// Kafka brokers in the selected cluster. When unset, the operator defaults
+	// to the broker count on one- and two-broker clusters (where Confluent's
+	// built-in default of 3 cannot be satisfied) and otherwise preserves the
+	// built-in default (3).
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	KafkastoreTopicReplicationFactor *int32 `json:"kafkastoretopicreplicationfactor,omitempty"`

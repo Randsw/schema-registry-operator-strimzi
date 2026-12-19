@@ -77,14 +77,15 @@ podSecurityContext:
 service:
   type: ClusterIP
 
-# Live REST checks (optional). When enabled, the operator queries the Schema
+# Live REST checks (enabled by default). The operator queries the Schema
 # Registry REST API after the Deployment is ready, adds a Serving condition
-# (True only for mode READWRITE) and converges the live compatibility level
-# with PUT /config. It skips the check when REST mutual TLS is enabled (the
-# operator does not hold a client certificate) or when the serving
-# certificate cannot be verified.
+# (True only for mode READWRITE), makes Ready require Serving=True and
+# converges the live compatibility level with PUT /config. It skips the check
+# when REST mutual TLS is enabled (the operator does not hold a client
+# certificate) or when the serving certificate cannot be verified. Set to
+# false to disable REST checks and fall back to Deployment-status readiness.
 restChecks:
-  enabled: false
+  enabled: true
 
 # Metrics endpoint configuration for the operator itself.
 metrics:
@@ -207,6 +208,7 @@ cluster_roles:
         - kafkausers
         - kafkas
         - kafkatopics
+        - kafkanodepools
         verbs:
         - get
         - list

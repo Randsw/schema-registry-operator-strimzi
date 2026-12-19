@@ -223,6 +223,21 @@ func TestSchemaRegistryTLSConfig(t *testing.T) {
 		t.Error("expected the user secret's ca.crt to be used")
 	}
 
+	// A user TLS secret without ca.crt cannot be verified: skip the check
+	// rather than falling back to the cluster CA and marking a healthy
+	// deployment unserving.
+	userSecretNoCA := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "user-tls-no-ca", Namespace: inst.Namespace},
+		Data:       map[string][]byte{"tls-keystore.jks": []byte("jks")},
+	}
+	inst.Spec.TLSSecretName = "user-tls-no-ca"
+	c3 := fake.NewClientBuilder().WithScheme(scheme).WithObjects(userSecretNoCA, clusterCA).Build()
+	r4 := &StrimziSchemaRegistryReconciler{Client: c3, Scheme: scheme}
+	if _, ok := r4.schemaRegistryTLSConfig(context.Background(), inst, logr.Logger{}); ok {
+		t.Error("expected a user TLS secret without ca.crt to skip the REST check")
+	}
+	inst.Spec.TLSSecretName = "user-tls"
+
 	// REST mutual TLS needs a client certificate the operator does not hold.
 	inst.Spec.ClientAuth = true
 	if _, ok := r2.schemaRegistryTLSConfig(context.Background(), inst, logr.Logger{}); ok {

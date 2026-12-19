@@ -403,4 +403,11 @@ func TestReconcileServingFailureRequeues(t *testing.T) {
 	if serving == nil || serving.Status != metav1.ConditionFalse || serving.Reason != "ServingCheckFailed" {
 		t.Fatalf("expected Serving=False/ServingCheckFailed, got %+v", serving)
 	}
+	if stored.Status.Status != "NotReady" {
+		t.Errorf("expected status.status NotReady while Serving is False, got %q", stored.Status.Status)
+	}
+	ready := meta.FindStatusCondition(stored.Status.Conditions, "Ready")
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != "ServingNotReady" {
+		t.Fatalf("expected Ready=False/ServingNotReady while Serving is False, got %+v", ready)
+	}
 }

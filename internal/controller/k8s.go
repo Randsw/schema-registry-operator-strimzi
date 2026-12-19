@@ -24,6 +24,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
@@ -312,6 +314,12 @@ func applyContentHashMarkers(dep *apps.Deployment, jksHash, saslUserHash, tlsHas
 // no privilege escalation match the PSS restricted profile without taking away
 // writable paths the Schema Registry needs (M-7).
 func applySecurePodDefaults(pod *v1.PodTemplateSpec) {
+	if pod.Spec.AutomountServiceAccountToken == nil {
+		// The Schema Registry pod never calls the Kubernetes API, so the
+		// default ServiceAccount token must not be mounted unless the user
+		// explicitly opts in via spec.template.
+		pod.Spec.AutomountServiceAccountToken = ptr.To(false)
+	}
 	if pod.Spec.SecurityContext == nil {
 		pod.Spec.SecurityContext = &v1.PodSecurityContext{}
 	}
@@ -327,20 +335,31 @@ func applySecurePodDefaults(pod *v1.PodTemplateSpec) {
 		pod.Spec.SecurityContext.FSGroup = ptr.To(int64(1000))
 	}
 	for i := range pod.Spec.Containers {
-		container := &pod.Spec.Containers[i]
-		if container.SecurityContext == nil {
-			container.SecurityContext = &v1.SecurityContext{}
-		}
-		if container.SecurityContext.AllowPrivilegeEscalation == nil {
-			container.SecurityContext.AllowPrivilegeEscalation = ptr.To(false)
-		}
-		if container.SecurityContext.RunAsNonRoot == nil {
-			container.SecurityContext.RunAsNonRoot = ptr.To(true)
-		}
-		if container.SecurityContext.Capabilities == nil {
-			container.SecurityContext.Capabilities = &v1.Capabilities{
-				Drop: []v1.Capability{"ALL"},
-			}
+		applyContainerSecurityDefaults(&pod.Spec.Containers[i])
+	}
+	for i := range pod.Spec.InitContainers {
+		applyContainerSecurityDefaults(&pod.Spec.InitContainers[i])
+	}
+}
+
+// applyContainerSecurityDefaults fills the hardened container security
+// defaults that are safe for the supported Schema Registry images. User
+// values win: only unset fields are filled. Init containers receive the same
+// baseline as the main container so a template cannot smuggle in a privileged
+// or root init container.
+func applyContainerSecurityDefaults(container *v1.Container) {
+	if container.SecurityContext == nil {
+		container.SecurityContext = &v1.SecurityContext{}
+	}
+	if container.SecurityContext.AllowPrivilegeEscalation == nil {
+		container.SecurityContext.AllowPrivilegeEscalation = ptr.To(false)
+	}
+	if container.SecurityContext.RunAsNonRoot == nil {
+		container.SecurityContext.RunAsNonRoot = ptr.To(true)
+	}
+	if container.SecurityContext.Capabilities == nil {
+		container.SecurityContext.Capabilities = &v1.Capabilities{
+			Drop: []v1.Capability{"ALL"},
 		}
 	}
 }
@@ -1037,6 +1056,92 @@ func validateKafkaListenerDependency(
 			listenerName, kafkaCluster.Name, kafkaCluster.Namespace, listener.Type)
 	}
 	return nil
+}
+
+// kafkaBrokerCount returns the number of Kafka brokers in the selected
+// cluster, or 0 when the count cannot be determined. Modern Strimzi clusters
+// describe brokers in KafkaNodePool resources selected by the
+// strimzi.io/cluster label; legacy clusters expose the count in the Kafka CR's
+// spec.kafka.replicas (read through an unstructured lookup because the typed
+// Strimzi client does not model that legacy field).
+func (r *StrimziSchemaRegistryReconciler) kafkaBrokerCount(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	clusterName string,
+	logger logr.Logger,
+) int32 {
+	pools := &kafka.KafkaNodePoolList{}
+	if err := r.List(ctx, pools,
+		client.InNamespace(instance.Namespace),
+		client.MatchingLabels{strimziClusterLabel: clusterName},
+	); err == nil {
+		var brokers int32
+		foundBrokerPool := false
+		for i := range pools.Items {
+			pool := &pools.Items[i]
+			if pool.Spec == nil {
+				continue
+			}
+			isBroker := false
+			for _, role := range pool.Spec.Roles {
+				if role == kafka.BROKER_PROCESSROLES {
+					isBroker = true
+					break
+				}
+			}
+			if isBroker {
+				foundBrokerPool = true
+				brokers += pool.Spec.Replicas
+			}
+		}
+		if foundBrokerPool && brokers > 0 {
+			return brokers
+		}
+	} else if !meta.IsNoMatchError(err) {
+		logger.V(1).Info("Unable to list KafkaNodePools to determine broker count", "Reason", err)
+	}
+
+	raw := &unstructured.Unstructured{}
+	raw.SetGroupVersionKind(schema.GroupVersionKind{Group: "kafka.strimzi.io", Version: "v1", Kind: "Kafka"})
+	if err := r.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: instance.Namespace}, raw); err == nil {
+		if replicas, found, err := unstructured.NestedInt64(raw.Object, "spec", "kafka", "replicas"); err == nil && found && replicas > 0 {
+			return int32(replicas)
+		}
+	}
+	return 0
+}
+
+// resolveTopicReplicationFactor validates an explicit
+// spec.kafkastoretopicreplicationfactor against the Kafka broker count and,
+// when it is unset on a one- or two-broker cluster, defaults it to the broker
+// count. Confluent's built-in default of 3 otherwise cannot be satisfied and
+// the internal storage topic fails to create (H3). It returns a deep copy only
+// when the effective factor differs from the CR spec.
+func (r *StrimziSchemaRegistryReconciler) resolveTopicReplicationFactor(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	clusterName string,
+	logger logr.Logger,
+) (*strimziregistryoperatorv1beta1.StrimziSchemaRegistry, error) {
+	brokers := r.kafkaBrokerCount(ctx, instance, clusterName, logger)
+	if brokers <= 0 {
+		return instance, nil
+	}
+	if factor := instance.Spec.KafkastoreTopicReplicationFactor; factor != nil {
+		if *factor > brokers {
+			return nil, newInvalidSpecError("InvalidReplicationFactor",
+				"spec.kafkastoretopicreplicationfactor=%d exceeds the %d Kafka broker(s) in Kafka cluster %s/%s",
+				*factor, brokers, instance.Namespace, clusterName)
+		}
+		return instance, nil
+	}
+	if brokers < 3 {
+		effective := instance.DeepCopy()
+		factor := brokers
+		effective.Spec.KafkastoreTopicReplicationFactor = &factor
+		return effective, nil
+	}
+	return instance, nil
 }
 
 func (r *StrimziSchemaRegistryReconciler) getKafkaBootstrapServers(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
