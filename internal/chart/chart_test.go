@@ -658,13 +658,14 @@ func TestChartManagerRoleMatchesGeneratedRBAC(t *testing.T) {
 	}
 }
 
-// TestGeneratedRBACOmitsUnusedPatchVerbs guards the least-privilege contract
-// The controller never patches Deployments, Services, Secrets or
-// NetworkPolicies (it creates, updates or deletes them), so the generated
-// manager role must not grant the patch verb on those resources. An unused
-// patch grant would let a compromised operator mutate pod specs or credentials
-// field-by-field instead of only replacing whole objects it already owns.
-func TestGeneratedRBACOmitsUnusedPatchVerbs(t *testing.T) {
+// TestGeneratedRBACPatchVerbs guards the least-privilege contract: the
+// controller now uses merge patches for Deployments and Services, so those
+// resources must grant patch; Secrets, NetworkPolicies and
+// PodDisruptionBudgets are still create/update/delete only and must not grant
+// patch (an unused patch grant would let a compromised operator mutate pod
+// specs or credentials field-by-field instead of only replacing whole objects
+// it already owns).
+func TestGeneratedRBACPatchVerbs(t *testing.T) {
 	genData, err := os.ReadFile(filepath.Join(repoRoot(t), "config", "rbac", "role.yaml"))
 	if err != nil {
 		t.Fatalf("failed to read config/rbac/role.yaml: %v", err)
@@ -680,20 +681,30 @@ func TestGeneratedRBACOmitsUnusedPatchVerbs(t *testing.T) {
 		t.Fatalf("failed to parse config/rbac/role.yaml: %v", err)
 	}
 
-	guarded := map[string]bool{
-		"deployments":     true,
-		"services":        true,
-		"secrets":         true,
-		"networkpolicies": true,
+	patchAllowed := map[string]bool{
+		"deployments": true,
+		"services":    true,
 	}
+	guarded := map[string]bool{
+		"secrets":              true,
+		"networkpolicies":      true,
+		"poddisruptionbudgets": true,
+	}
+	foundPatch := map[string]bool{}
 	for _, rule := range generated.Rules {
 		for _, resource := range rule.Resources {
-			if !guarded[resource] {
-				continue
-			}
-			if slices.Contains(rule.Verbs, "patch") {
+			hasPatch := slices.Contains(rule.Verbs, "patch")
+			if guarded[resource] && hasPatch {
 				t.Errorf("generated manager role grants patch on %s (apiGroups %v), but the controller only creates/updates/deletes it; drop the verb from the kubebuilder marker", resource, rule.APIGroups)
 			}
+			if patchAllowed[resource] && hasPatch {
+				foundPatch[resource] = true
+			}
+		}
+	}
+	for resource := range patchAllowed {
+		if !foundPatch[resource] {
+			t.Errorf("generated manager role does not grant patch on %s; Deployment/Service merge patches require it", resource)
 		}
 	}
 }
