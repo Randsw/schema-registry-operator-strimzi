@@ -75,11 +75,12 @@ func TestSchemaRegistryBaseURL(t *testing.T) {
 
 func TestReconcileFunctionalState(t *testing.T) {
 	tests := []struct {
-		name       string
-		client     *fakeSchemaRegistryClient
-		wantReady  metav1.ConditionStatus
-		wantReason string
-		wantPut    []string
+		name         string
+		client       *fakeSchemaRegistryClient
+		wantReady    metav1.ConditionStatus
+		wantReason   string
+		wantPut      []string
+		wantRechecks bool
 	}{
 		{
 			name:       "READWRITE with matching config",
@@ -95,16 +96,18 @@ func TestReconcileFunctionalState(t *testing.T) {
 			wantPut:    []string{"forward"},
 		},
 		{
-			name:       "READONLY is not serving",
-			client:     &fakeSchemaRegistryClient{mode: "READONLY"},
-			wantReady:  metav1.ConditionFalse,
-			wantReason: "NotServing",
+			name:         "READONLY is not serving",
+			client:       &fakeSchemaRegistryClient{mode: "READONLY"},
+			wantReady:    metav1.ConditionFalse,
+			wantReason:   "NotServing",
+			wantRechecks: true,
 		},
 		{
-			name:       "unreachable registry",
-			client:     &fakeSchemaRegistryClient{modeErr: errors.New("connection refused")},
-			wantReady:  metav1.ConditionFalse,
-			wantReason: "ServingCheckFailed",
+			name:         "unreachable registry",
+			client:       &fakeSchemaRegistryClient{modeErr: errors.New("connection refused")},
+			wantReady:    metav1.ConditionFalse,
+			wantReason:   "ServingCheckFailed",
+			wantRechecks: true,
 		},
 		{
 			name:       "PUT failure does not change Serving",
@@ -121,7 +124,10 @@ func TestReconcileFunctionalState(t *testing.T) {
 			inst.Spec.SecureHTTP = false
 			inst.Spec.CompatibilityLevel = "forward"
 			r := &StrimziSchemaRegistryReconciler{SchemaRegistryClient: tc.client}
-			r.reconcileFunctionalState(context.Background(), inst, logr.Logger{})
+			recheck := r.reconcileFunctionalState(context.Background(), inst, logr.Logger{})
+			if recheck != tc.wantRechecks {
+				t.Errorf("reconcileFunctionalState() recheck = %v, want %v", recheck, tc.wantRechecks)
+			}
 
 			condition := meta.FindStatusCondition(inst.Status.Conditions, "Serving")
 			if condition == nil {

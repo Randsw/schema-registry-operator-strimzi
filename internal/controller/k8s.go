@@ -997,7 +997,7 @@ func validateKafkaListenerDependency(
 		// The status.Listeners loop produces the richer available-listener
 		// error; this guards a Kafka CR whose spec and status are temporarily
 		// inconsistent.
-		return fmt.Errorf(
+		return newDependencyNotReadyError(
 			"listener %q is not defined in Kafka cluster %s/%s spec.kafka.listeners; requested by StrimziSchemaRegistry %s/%s",
 			listenerName, kafkaCluster.Name, kafkaCluster.Namespace, instance.Name, instance.Namespace)
 	}
@@ -1015,24 +1015,24 @@ func validateKafkaListenerDependency(
 	expectsSCRAM := protocol == "SASL_SSL" || protocol == "SASL_PLAINTEXT"
 	switch {
 	case listener.Tls != expectsTLS:
-		return fmt.Errorf(
+		return newDependencyNotReadyError(
 			"kafka listener %q on %s/%s has tls=%t but spec.securityprotocol=%s requires tls=%t; fix the listener or the CR (dependency mismatch)",
 			listenerName, kafkaCluster.Name, kafkaCluster.Namespace, listener.Tls, protocol, expectsTLS)
 	case protocol == "SSL" && authType != kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE:
-		return fmt.Errorf(
+		return newDependencyNotReadyError(
 			"kafka listener %q on %s/%s uses authentication %q but spec.securityprotocol=SSL requires tls client authentication; fix the listener or the CR (dependency mismatch)",
 			listenerName, kafkaCluster.Name, kafkaCluster.Namespace, authType)
 	case expectsSCRAM && authType != kafka.SCRAM_SHA_512_KAFKALISTENERAUTHENTICATIONTYPE:
-		return fmt.Errorf(
+		return newDependencyNotReadyError(
 			"kafka listener %q on %s/%s uses authentication %q but spec.securityprotocol=%s requires scram-sha-512; fix the listener or the CR (dependency mismatch)",
 			listenerName, kafkaCluster.Name, kafkaCluster.Namespace, authType, protocol)
 	case protocol == "PLAINTEXT" && authType != "":
-		return fmt.Errorf(
+		return newDependencyNotReadyError(
 			"kafka listener %q on %s/%s uses authentication %q but spec.securityprotocol=PLAINTEXT requires an unauthenticated listener; fix the listener or the CR (dependency mismatch)",
 			listenerName, kafkaCluster.Name, kafkaCluster.Namespace, authType)
 	}
 	if networkPolicyEnabled(instance) && listener.Type != kafka.INTERNAL_KAFKALISTENERTYPE {
-		return fmt.Errorf(
+		return newInvalidSpecError("InvalidKafkaListener",
 			"spec.networkpolicy is only supported with internal Kafka listeners; listener %q on %s/%s has type %q. Disable spec.networkpolicy or select an internal listener (M-2)",
 			listenerName, kafkaCluster.Name, kafkaCluster.Namespace, listener.Type)
 	}
@@ -1054,6 +1054,10 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaBootstrapServers(instance *str
 	kafkaCluster := &kafka.Kafka{}
 	err = r.Get(ctx, types.NamespacedName{Name: kafkaClusterName, Namespace: instance.Namespace}, kafkaCluster)
 	if err != nil {
+		if errors.IsNotFound(err) {
+			return "", "", newDependencyNotReadyError("Kafka cluster %s/%s not found; waiting for Strimzi to create it",
+				instance.Namespace, kafkaClusterName)
+		}
 		return "", "", err
 	}
 	kafkaListener := instance.Spec.Listener
@@ -1079,7 +1083,7 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaBootstrapServers(instance *str
 				// address is usable. Treat that as a retryable
 				// dependency-not-ready state instead of rendering a
 				// Deployment with an empty bootstrap env (H-3).
-				return "", "", fmt.Errorf(
+				return "", "", newDependencyNotReadyError(
 					"listener %q on Kafka cluster %s/%s reports an empty bootstrap address; waiting for Strimzi to publish it (dependency not ready), requested by StrimziSchemaRegistry %s/%s",
 					kafkaListener, kafkaCluster.Name, kafkaCluster.Namespace, instance.Name, instance.Namespace)
 			}
@@ -1097,11 +1101,11 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaBootstrapServers(instance *str
 		available = append(available, listener.Name)
 	}
 	if len(available) == 0 {
-		return "", "", fmt.Errorf(
+		return "", "", newDependencyNotReadyError(
 			"listener %q not found on Kafka cluster %s/%s: the Kafka CR exposes no status.listeners yet; requested by StrimziSchemaRegistry %s/%s",
 			kafkaListener, kafkaCluster.Name, kafkaCluster.Namespace, instance.Name, instance.Namespace)
 	}
-	return "", "", fmt.Errorf(
+	return "", "", newDependencyNotReadyError(
 		"listener %q not found on Kafka cluster %s/%s: available listeners are [%s]; check spec.listener on StrimziSchemaRegistry %s/%s",
 		kafkaListener, kafkaCluster.Name, kafkaCluster.Namespace, strings.Join(available, ", "), instance.Name, instance.Namespace)
 }
@@ -1156,7 +1160,7 @@ func (r *StrimziSchemaRegistryReconciler) validateManagedStorageTopic(
 		return fmt.Errorf("failed to get KafkaTopic %s/%s for storage preflight: %w", instance.Namespace, topicName, err)
 	}
 	if topic.Spec == nil {
-		return fmt.Errorf("KafkaTopic %s/%s has no spec yet; waiting for Strimzi to reconcile the storage topic", instance.Namespace, topicName)
+		return newDependencyNotReadyError("KafkaTopic %s/%s has no spec yet; waiting for Strimzi to reconcile the storage topic", instance.Namespace, topicName)
 	}
 	if topic.Spec.Partitions != nil && *topic.Spec.Partitions != 1 {
 		return newStorageTopicConfigError("KafkaTopic %s/%s must have exactly one partition for Schema Registry storage, got %d", instance.Namespace, topicName, *topic.Spec.Partitions)
@@ -1216,6 +1220,10 @@ func (r *StrimziSchemaRegistryReconciler) getClusterCASecret(instance *strimzire
 	clusterSecret := &v1.Secret{}
 	err := r.Get(ctx, types.NamespacedName{Name: clusterName + clusterCASuffix, Namespace: instance.Namespace}, clusterSecret)
 	if err != nil {
+		if errors.IsNotFound(err) {
+			return nil, newDependencyNotReadyError("cluster CA secret %s/%s not found; waiting for Strimzi to create it",
+				instance.Namespace, clusterName+clusterCASuffix)
+		}
 		return nil, err
 	}
 	logger.V(1).Info("Cluster CA certificate version", "Version", clusterSecret.ResourceVersion)
@@ -1234,7 +1242,7 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaUserSecret(instance *strimzire
 	err := r.Get(ctx, types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}, userSecret)
 	if err != nil {
 		if errors.IsNotFound(err) {
-			return nil, fmt.Errorf("KafkaUser credential secret %s/%s not found; waiting for Strimzi to provision it (a KafkaUser named after the StrimziSchemaRegistry must exist and be reconciled)",
+			return nil, newDependencyNotReadyError("KafkaUser credential secret %s/%s not found; waiting for Strimzi to provision it (a KafkaUser named after the StrimziSchemaRegistry must exist and be reconciled)",
 				instance.Namespace, instance.Name)
 		}
 		return nil, err
@@ -1254,7 +1262,7 @@ func (r *StrimziSchemaRegistryReconciler) getSASLUserSecret(
 	userSecret := &v1.Secret{}
 	if err := r.Get(ctx, types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}, userSecret); err != nil {
 		if errors.IsNotFound(err) {
-			return nil, fmt.Errorf("KafkaUser credential secret %s/%s not found; waiting for Strimzi to provision it (a KafkaUser named after the StrimziSchemaRegistry must exist and be reconciled)",
+			return nil, newDependencyNotReadyError("KafkaUser credential secret %s/%s not found; waiting for Strimzi to provision it (a KafkaUser named after the StrimziSchemaRegistry must exist and be reconciled)",
 				instance.Namespace, instance.Name)
 		}
 		return nil, err
@@ -2197,12 +2205,20 @@ func (r *StrimziSchemaRegistryReconciler) createTLSSecret(instance *strimziregis
 	err := r.Get(ctx, types.NamespacedName{Name: clusterName + clusterCASuffix, Namespace: instance.Namespace},
 		clusterCertSecret)
 	if err != nil {
+		if errors.IsNotFound(err) {
+			return nil, false, newDependencyNotReadyError("cluster CA secret %s/%s not found; waiting for Strimzi to create it",
+				instance.Namespace, clusterName+clusterCASuffix)
+		}
 		return nil, false, err
 	}
 	logger.V(1).Info("Searching for cluster CA key secret", "Secret", clusterName+clusterCAKeySuffix)
 	err = r.Get(ctx, types.NamespacedName{Name: clusterName + clusterCAKeySuffix, Namespace: instance.Namespace},
 		clusterKeySecret)
 	if err != nil {
+		if errors.IsNotFound(err) {
+			return nil, false, newDependencyNotReadyError("cluster CA key secret %s/%s not found; waiting for Strimzi to create it",
+				instance.Namespace, clusterName+clusterCAKeySuffix)
+		}
 		return nil, false, err
 	}
 	clusterCert := string(clusterCertSecret.Data["ca.crt"])
@@ -2831,9 +2847,13 @@ func (r *StrimziSchemaRegistryReconciler) recreateDeploymentForLegacySelector(
 	if _, err := r.ensureManagedBy(instance, found, "Deployment", ownershipPolicyRejectUnowned); err != nil {
 		return nil, false, err
 	}
+	existingSelector := "nil"
+	if found.Spec.Selector != nil {
+		existingSelector = fmt.Sprint(found.Spec.Selector.MatchLabels)
+	}
 	logger.Info("Deployment selector differs from the desired stable identity selector; recreating the Deployment (one-time migration, the selector field is immutable)",
 		"Deployment.Name", instance.Name+deploySuffix, "Deployment.Namespace", instance.Namespace,
-		"ExistingSelector", found.Spec.Selector.MatchLabels)
+		"ExistingSelector", existingSelector)
 
 	// Background propagation removes the Deployment immediately while the
 	// garbage collector cleans up the ReplicaSet and pods asynchronously, so

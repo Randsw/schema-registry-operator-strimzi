@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"fmt"
 
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
 	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
@@ -59,7 +58,7 @@ func resolveKafkaAuth(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegi
 	// yet (or the user forgot to apply it). Say so, and state the naming
 	// convention, so users do not debug the wrong thing (M-3/M-5).
 	userMissingError := func() error {
-		return fmt.Errorf("KafkaUser %s/%s not found; create it (it must be named exactly after the StrimziSchemaRegistry) or wait for Strimzi to reconcile it",
+		return newDependencyNotReadyError("KafkaUser %s/%s not found; create it (it must be named exactly after the StrimziSchemaRegistry) or wait for Strimzi to reconcile it",
 			instance.Namespace, instance.Name)
 	}
 
@@ -69,7 +68,7 @@ func resolveKafkaAuth(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegi
 			return kafkaAuth{}, userMissingError()
 		}
 		if kafkaUser.Spec.Authentication == nil || kafkaUser.Spec.Authentication.Type != kafka.TLS_KAFKAUSERAUTHENTICATIONTYPE {
-			return kafkaAuth{}, fmt.Errorf("security protocol %s requires a KafkaUser with tls authentication", protocol)
+			return kafkaAuth{}, newInvalidSpecError("InvalidKafkaAuth", "security protocol %s requires a KafkaUser with tls authentication", protocol)
 		}
 		return kafkaAuth{
 			Protocol:        protocol,
@@ -83,7 +82,7 @@ func resolveKafkaAuth(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegi
 			return kafkaAuth{}, userMissingError()
 		}
 		if kafkaUser.Spec.Authentication == nil || kafkaUser.Spec.Authentication.Type != kafka.SCRAM_SHA_512_KAFKAUSERAUTHENTICATIONTYPE {
-			return kafkaAuth{}, fmt.Errorf("security protocol %s requires a KafkaUser with scram-sha-512 authentication", protocol)
+			return kafkaAuth{}, newInvalidSpecError("InvalidKafkaAuth", "security protocol %s requires a KafkaUser with scram-sha-512 authentication", protocol)
 		}
 		return kafkaAuth{
 			Protocol:        protocol,
@@ -98,7 +97,7 @@ func resolveKafkaAuth(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegi
 			return kafkaAuth{}, userMissingError()
 		}
 		if kafkaUser.Spec.Authentication == nil || kafkaUser.Spec.Authentication.Type != kafka.SCRAM_SHA_512_KAFKAUSERAUTHENTICATIONTYPE {
-			return kafkaAuth{}, fmt.Errorf("security protocol %s requires a KafkaUser with scram-sha-512 authentication", protocol)
+			return kafkaAuth{}, newInvalidSpecError("InvalidKafkaAuth", "security protocol %s requires a KafkaUser with scram-sha-512 authentication", protocol)
 		}
 		return kafkaAuth{
 			Protocol:        protocol,
@@ -117,7 +116,7 @@ func resolveKafkaAuth(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegi
 			NeedsSASL:       false,
 		}, nil
 	default:
-		return kafkaAuth{}, fmt.Errorf("unsupported security protocol: %s", protocol)
+		return kafkaAuth{}, newInvalidSpecError("InvalidSecurityProtocol", "unsupported security protocol: %s", protocol)
 	}
 }
 
@@ -143,11 +142,11 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaUser(instance *strimziregistry
 	if clusterName := instance.Labels[strimziClusterLabel]; clusterName != "" {
 		userCluster := kafkaUser.Labels[strimziClusterLabel]
 		if userCluster == "" {
-			return nil, fmt.Errorf("KafkaUser %s/%s is missing the %s label; cannot verify it belongs to Kafka cluster %q",
+			return nil, newInvalidSpecError("InvalidKafkaUser", "KafkaUser %s/%s is missing the %s label; cannot verify it belongs to Kafka cluster %q",
 				kafkaUser.Namespace, kafkaUser.Name, strimziClusterLabel, clusterName)
 		}
 		if userCluster != clusterName {
-			return nil, fmt.Errorf("KafkaUser %s/%s belongs to Kafka cluster %q, but StrimziSchemaRegistry %s/%s selects %q",
+			return nil, newInvalidSpecError("InvalidKafkaUser", "KafkaUser %s/%s belongs to Kafka cluster %q, but StrimziSchemaRegistry %s/%s selects %q",
 				kafkaUser.Namespace, kafkaUser.Name, userCluster, instance.Namespace, instance.Name, clusterName)
 		}
 	}

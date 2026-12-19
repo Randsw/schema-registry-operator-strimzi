@@ -185,8 +185,8 @@ func TestCertificateNotReadyGatesReconciliation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected no error while cert-manager is issuing, got %v", err)
 	}
-	if result.RequeueAfter != 0 {
-		t.Errorf("expected no requeue (the Certificate watch re-triggers), got %v", result.RequeueAfter)
+	if result.RequeueAfter != time.Minute {
+		t.Errorf("expected the 1m fallback requeue while the Certificate watch is unregistered, got %v", result.RequeueAfter)
 	}
 	stored := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
 	if err := c.Get(context.Background(), types.NamespacedName{Name: inst.Name, Namespace: inst.Namespace}, stored); err != nil {
@@ -205,6 +205,19 @@ func TestCertificateNotReadyGatesReconciliation(t *testing.T) {
 	}
 	if err := c.Get(context.Background(), types.NamespacedName{Name: inst.Name + deploySuffix, Namespace: inst.Namespace}, &appsv1.Deployment{}); err == nil {
 		t.Error("expected no Deployment before the Certificate is Ready")
+	}
+
+	// Once the Certificate watch is registered the watch re-triggers
+	// reconciliation on issuance, so no fallback requeue is needed.
+	r.certManagerWatchRegistered = true
+	result, err = r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: inst.Name, Namespace: inst.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("expected no error while cert-manager is issuing, got %v", err)
+	}
+	if result.RequeueAfter != 0 {
+		t.Errorf("expected no requeue with the Certificate watch registered, got %v", result.RequeueAfter)
 	}
 }
 

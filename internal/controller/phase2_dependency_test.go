@@ -86,6 +86,9 @@ func TestGetKafkaBootstrapServersRejectsEmptyAddress(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "empty bootstrap address") {
 		t.Fatalf("expected a dependency-not-ready error for an empty bootstrap address, got %v", err)
 	}
+	if !isDependencyNotReady(err) {
+		t.Fatalf("expected the empty bootstrap address error to be classified dependency-not-ready, got %T: %v", err, err)
+	}
 }
 
 func TestGetKafkaUserRejectsAnotherClustersUser(t *testing.T) {

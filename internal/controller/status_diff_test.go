@@ -158,16 +158,16 @@ func TestReconcileStatusUpdateCounting(t *testing.T) {
 		}
 	})
 
-	t.Run("repeated reconcile after a reconcile error performs no redundant status update", func(t *testing.T) {
+	t.Run("repeated invalid-spec reconcile performs no redundant status update", func(t *testing.T) {
 		scheme := runtime.NewScheme()
 		_ = strimziregistryoperatorv1beta1.AddToScheme(scheme)
 		_ = corev1.AddToScheme(scheme)
 		_ = apps.AddToScheme(scheme)
 		_ = kafka.AddToScheme(scheme)
 
-		// A CR without the required strimzi.io/cluster label fails
-		// reconciliation; the failure is written to the status. A repeated
-		// reconcile fails with the identical error, so the status is
+		// A CR without the required strimzi.io/cluster label is rejected as
+		// InvalidSpec; the terminal state is written to the status once. A
+		// repeated reconcile reaches the identical state, so the status is
 		// unchanged and must not be written again.
 		inst := newTestInstance()
 
@@ -186,27 +186,27 @@ func TestReconcileStatusUpdateCounting(t *testing.T) {
 		f := statusCountFixture{r: r, inst: inst, count: count}
 
 		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: inst.Name, Namespace: inst.Namespace}}
-		if _, err := r.Reconcile(context.Background(), req); err == nil {
-			t.Fatal("expected an error for the missing strimzi.io/cluster label")
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatalf("missing cluster label must be reported as terminal InvalidSpec without an error, got %v", err)
 		}
 		if n := f.count(); n != 1 {
-			t.Fatalf("expected exactly 1 status update when the error is first written, got %d", n)
+			t.Fatalf("expected exactly 1 status update when the invalid spec is first written, got %d", n)
 		}
 
-		if _, err := r.Reconcile(context.Background(), req); err == nil {
-			t.Fatal("expected the repeated reconcile to fail with the same error")
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatalf("repeated invalid-spec reconcile must not return an error, got %v", err)
 		}
 		if n := f.count(); n != 0 {
-			t.Errorf("expected 0 status updates on the repeated failed reconcile, got %d", n)
+			t.Errorf("expected 0 status updates on the repeated invalid-spec reconcile, got %d", n)
 		}
 
-		// The error state must still be visible on the CR.
+		// The invalid-spec state must still be visible on the CR.
 		updated := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
 		if err := c.Get(context.Background(), types.NamespacedName{Name: inst.Name, Namespace: inst.Namespace}, updated); err != nil {
 			t.Fatalf("failed to get the updated CR: %v", err)
 		}
-		if updated.Status.Status != "ReconcileError" {
-			t.Errorf("expected status.status ReconcileError, got %q", updated.Status.Status)
+		if updated.Status.Status != "InvalidSpec" {
+			t.Errorf("expected status.status InvalidSpec, got %q", updated.Status.Status)
 		}
 	})
 
