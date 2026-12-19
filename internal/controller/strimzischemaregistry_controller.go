@@ -782,53 +782,8 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		r.setProgressingStatus(ctx, instance, origStatus, logger, "User-provided TLS secret rotation is rolling the Deployment")
 		return result, nil
 	}
-	// The Deployment's effective desired replica count: Spec.Replicas when
-	// set (e.g. by a manual kubectl scale, which  preserves), else the
-	// operator default of 1. updatedDep equals found in the steady state and
-	// is the freshly re-created Deployment after a selector migration,
-	// whose empty status correctly reports NotReady until the rollout lands.
-	desiredReplicas := int32(1)
-	if updatedDep.Spec.Replicas != nil {
-		desiredReplicas = *updatedDep.Spec.Replicas
-	}
-	condition := readyCondition(desiredReplicas, updatedDep.Status.Replicas, updatedDep.Status.ReadyReplicas,
-		updatedDep.Status.UpdatedReplicas, instance.Generation, updatedDep.Generation, updatedDep.Status.ObservedGeneration)
-	meta.SetStatusCondition(&instance.Status.Conditions, condition)
-	servingNeedsRecheck := false
-	if condition.Status == metav1.ConditionTrue {
-		servingNeedsRecheck = r.reconcileFunctionalState(ctx, instance, logger)
-		if servingNeedsRecheck {
-			// The REST serving check is enabled and failed: Ready must not
-			// claim the registry can serve while Serving is False.
-			message := "Schema Registry Deployment is ready but the REST serving check failed"
-			if serving := meta.FindStatusCondition(instance.Status.Conditions, "Serving"); serving != nil && serving.Message != "" {
-				message = serving.Message
-			}
-			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-				Type:               "Ready",
-				Status:             metav1.ConditionFalse,
-				Reason:             "ServingNotReady",
-				Message:            message,
-				ObservedGeneration: instance.Generation,
-			})
-			instance.Status.Status = "NotReady"
-		} else {
-			instance.Status.Status = "Ok"
-		}
-	} else {
-		instance.Status.Status = "NotReady"
-		if r.SchemaRegistryClient != nil {
-			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-				Type:               "Serving",
-				Status:             metav1.ConditionFalse,
-				Reason:             "NotReady",
-				Message:            "Schema Registry Deployment is not ready; REST serving not checked",
-				ObservedGeneration: instance.Generation,
-			})
-		}
-	}
-	if err = r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
-		logger.Error(err, "Failed to update CR Status")
+	servingNeedsRecheck, err := r.updateStatus(ctx, instance, origStatus, logger, updatedDep)
+	if err != nil {
 		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
 	}
 	// Creating service for deployment
@@ -943,6 +898,69 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{RequeueAfter: requeueAfter}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// updateStatus computes the Ready and Serving conditions from the Deployment
+// status, runs the REST functional check when the Deployment is ready, and
+// writes the CR status with a merge patch. It returns whether a failed REST
+// serving check needs a jittered requeue.
+func (r *StrimziSchemaRegistryReconciler) updateStatus(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
+	logger logr.Logger,
+	updatedDep *apps.Deployment,
+) (bool, error) {
+	// The Deployment's effective desired replica count: Spec.Replicas when
+	// set (e.g. by a manual kubectl scale, which  preserves), else the
+	// operator default of 1. updatedDep equals found in the steady state and
+	// is the freshly re-created Deployment after a selector migration,
+	// whose empty status correctly reports NotReady until the rollout lands.
+	desiredReplicas := int32(1)
+	if updatedDep.Spec.Replicas != nil {
+		desiredReplicas = *updatedDep.Spec.Replicas
+	}
+	condition := readyCondition(desiredReplicas, updatedDep.Status.Replicas, updatedDep.Status.ReadyReplicas,
+		updatedDep.Status.UpdatedReplicas, instance.Generation, updatedDep.Generation, updatedDep.Status.ObservedGeneration)
+	meta.SetStatusCondition(&instance.Status.Conditions, condition)
+	servingNeedsRecheck := false
+	if condition.Status == metav1.ConditionTrue {
+		servingNeedsRecheck = r.reconcileFunctionalState(ctx, instance, logger)
+		if servingNeedsRecheck {
+			// The REST serving check is enabled and failed: Ready must not
+			// claim the registry can serve while Serving is False.
+			message := "Schema Registry Deployment is ready but the REST serving check failed"
+			if serving := meta.FindStatusCondition(instance.Status.Conditions, "Serving"); serving != nil && serving.Message != "" {
+				message = serving.Message
+			}
+			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+				Type:               "Ready",
+				Status:             metav1.ConditionFalse,
+				Reason:             "ServingNotReady",
+				Message:            message,
+				ObservedGeneration: instance.Generation,
+			})
+			instance.Status.Status = "NotReady"
+		} else {
+			instance.Status.Status = "Ok"
+		}
+	} else {
+		instance.Status.Status = "NotReady"
+		if r.SchemaRegistryClient != nil {
+			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+				Type:               "Serving",
+				Status:             metav1.ConditionFalse,
+				Reason:             "NotReady",
+				Message:            "Schema Registry Deployment is not ready; REST serving not checked",
+				ObservedGeneration: instance.Generation,
+			})
+		}
+	}
+	if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
+		logger.Error(err, "Failed to update CR Status")
+		return servingNeedsRecheck, err
+	}
+	return servingNeedsRecheck, nil
 }
 
 // reconcileFailure routes a Reconcile error according to its class:
