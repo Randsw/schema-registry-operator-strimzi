@@ -10,6 +10,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -87,15 +88,9 @@ var _ = Describe("StrimziSchemaRegistry e2e insufficient ACL scenario", Ordered,
 
 		By("applying the isolated registry CR with REST checks enabled")
 		Expect(fixture.apply(ctx, false, true, nil)).To(Succeed())
-		fixture.waitRollout(ctx)
 
-		By("asserting the REST API cannot read subjects and the CR reports Serving=False/Ready=False")
-		withRegistryClientFor(fixture.Name, ca, nil, func(client *registryClient) {
-			_, err := client.listSubjects()
-			Expect(err).To(HaveOccurred(),
-				"GET /subjects must fail while the KafkaUser lacks ACLs")
-		})
-		Consistently(func(g Gomega) {
+		By("asserting the CR reports Serving=False/Ready=False while the Deployment cannot become ready")
+		Eventually(func(g Gomega) {
 			current := &v1beta1.StrimziSchemaRegistry{}
 			g.Expect(k8sClient.Get(ctx, types.NamespacedName{
 				Name: fixture.Name, Namespace: scenario.Namespace,
@@ -108,15 +103,31 @@ var _ = Describe("StrimziSchemaRegistry e2e insufficient ACL scenario", Ordered,
 			ready := meta.FindStatusCondition(current.Status.Conditions, "Ready")
 			g.Expect(ready).NotTo(BeNil())
 			g.Expect(ready.Status).To(Equal(metav1.ConditionFalse),
-				"Ready must reflect the failed serving check")
+				"Ready must reflect the failed Deployment/serving state")
+		}, statusTimeout, 2*time.Second).Should(Succeed())
+		Consistently(func(g Gomega) {
+			current := &v1beta1.StrimziSchemaRegistry{}
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+				Name: fixture.Name, Namespace: scenario.Namespace,
+			}, current)).To(Succeed())
+			serving := meta.FindStatusCondition(current.Status.Conditions, "Serving")
+			g.Expect(serving).NotTo(BeNil())
+			g.Expect(serving.Status).To(Equal(metav1.ConditionFalse),
+				"Serving must stay False until the ACLs are repaired")
+			dep := &appsv1.Deployment{}
+			g.Expect(k8sClient.Get(ctx, deploymentKeyFor(fixture.Name), dep)).To(Succeed())
+			g.Expect(dep.Status.ReadyReplicas).To(Equal(int32(0)),
+				"the registry pod must not become ready without Kafka ACLs")
 		}, 15*time.Second, 2*time.Second).Should(Succeed())
 
 		By("repairing the KafkaUser ACLs")
 		goodSpecCopy := runtime.DeepCopyJSONValue(goodSpec).(map[string]interface{})
 		applyKafkaUserSpec(ctx, fixture.Name, goodSpecCopy)
+		waitForKafkaUserReady(ctx, fixture.Name)
 
 		By("waiting for the operator to converge to Ready/Serving without a restart")
 		fixture.waitReady(ctx)
+		fixture.waitRollout(ctx)
 		Eventually(func(g Gomega) {
 			current := &v1beta1.StrimziSchemaRegistry{}
 			g.Expect(k8sClient.Get(ctx, types.NamespacedName{
