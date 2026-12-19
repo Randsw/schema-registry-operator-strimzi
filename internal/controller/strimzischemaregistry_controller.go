@@ -973,40 +973,68 @@ func (r *StrimziSchemaRegistryReconciler) updateStatus(
 	if updatedDep.Spec.Replicas != nil {
 		desiredReplicas = *updatedDep.Spec.Replicas
 	}
-	condition := readyCondition(desiredReplicas, updatedDep.Status.Replicas, updatedDep.Status.ReadyReplicas,
-		updatedDep.Status.UpdatedReplicas, instance.Generation, updatedDep.Generation, updatedDep.Status.ObservedGeneration)
-	meta.SetStatusCondition(&instance.Status.Conditions, condition)
-	servingNeedsRecheck := false
-	if condition.Status == metav1.ConditionTrue {
-		servingNeedsRecheck = r.reconcileFunctionalState(ctx, instance, logger)
-		if servingNeedsRecheck {
-			// The REST serving check is enabled and failed: Ready must not
-			// claim the registry can serve while Serving is False.
-			message := "Schema Registry Deployment is ready but the REST serving check failed"
-			if serving := meta.FindStatusCondition(instance.Status.Conditions, "Serving"); serving != nil && serving.Message != "" {
-				message = serving.Message
-			}
-			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-				Type:               "Ready",
-				Status:             metav1.ConditionFalse,
-				Reason:             "ServingNotReady",
-				Message:            message,
-				ObservedGeneration: instance.Generation,
-			})
-			instance.Status.Status = "NotReady"
-		} else {
-			instance.Status.Status = "Ok"
-		}
+	instance.Status.Replicas = desiredReplicas
+	instance.Status.ReadyReplicas = updatedDep.Status.ReadyReplicas
+	instance.Status.DeploymentStrategy = string(updatedDep.Spec.Strategy.Type)
+	instance.Status.DeploymentPaused = updatedDep.Spec.Paused
+	if updatedDep.Spec.RevisionHistoryLimit != nil {
+		limit := *updatedDep.Spec.RevisionHistoryLimit
+		instance.Status.RevisionHistoryLimit = &limit
 	} else {
+		instance.Status.RevisionHistoryLimit = nil
+	}
+	instance.Status.MinReadySeconds = updatedDep.Spec.MinReadySeconds
+
+	servingNeedsRecheck := false
+	if updatedDep.Spec.Paused {
+		revisionHistoryLimit := "default"
+		if updatedDep.Spec.RevisionHistoryLimit != nil {
+			revisionHistoryLimit = fmt.Sprintf("%d", *updatedDep.Spec.RevisionHistoryLimit)
+		}
+		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+			Type:   "Ready",
+			Status: metav1.ConditionFalse,
+			Reason: "DeploymentPaused",
+			Message: fmt.Sprintf("Schema Registry Deployment is manually paused; unpause it to resume rollouts (strategy=%s, revisionHistoryLimit=%s, minReadySeconds=%d)",
+				updatedDep.Spec.Strategy.Type, revisionHistoryLimit, updatedDep.Spec.MinReadySeconds),
+			ObservedGeneration: instance.Generation,
+		})
 		instance.Status.Status = "NotReady"
-		if r.SchemaRegistryClient != nil {
-			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-				Type:               "Serving",
-				Status:             metav1.ConditionFalse,
-				Reason:             "NotReady",
-				Message:            "Schema Registry Deployment is not ready; REST serving not checked",
-				ObservedGeneration: instance.Generation,
-			})
+	} else {
+		condition := readyCondition(desiredReplicas, updatedDep.Status.Replicas, updatedDep.Status.ReadyReplicas,
+			updatedDep.Status.UpdatedReplicas, instance.Generation, updatedDep.Generation, updatedDep.Status.ObservedGeneration)
+		meta.SetStatusCondition(&instance.Status.Conditions, condition)
+		if condition.Status == metav1.ConditionTrue {
+			servingNeedsRecheck = r.reconcileFunctionalState(ctx, instance, logger)
+			if servingNeedsRecheck {
+				// The REST serving check is enabled and failed: Ready must not
+				// claim the registry can serve while Serving is False.
+				message := "Schema Registry Deployment is ready but the REST serving check failed"
+				if serving := meta.FindStatusCondition(instance.Status.Conditions, "Serving"); serving != nil && serving.Message != "" {
+					message = serving.Message
+				}
+				meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+					Type:               "Ready",
+					Status:             metav1.ConditionFalse,
+					Reason:             "ServingNotReady",
+					Message:            message,
+					ObservedGeneration: instance.Generation,
+				})
+				instance.Status.Status = "NotReady"
+			} else {
+				instance.Status.Status = "Ok"
+			}
+		} else {
+			instance.Status.Status = "NotReady"
+			if r.SchemaRegistryClient != nil {
+				meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+					Type:               "Serving",
+					Status:             metav1.ConditionFalse,
+					Reason:             "NotReady",
+					Message:            "Schema Registry Deployment is not ready; REST serving not checked",
+					ObservedGeneration: instance.Generation,
+				})
+			}
 		}
 	}
 	if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
@@ -1190,6 +1218,10 @@ func (r *StrimziSchemaRegistryReconciler) setCertificateGatingStatus(ctx context
 func (r *StrimziSchemaRegistryReconciler) patchStatusIfChanged(ctx context.Context,
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus) error {
+	// Every status write records the generation the operator just observed,
+	// even when the rest of the status is unchanged. Do this before the
+	// equality check so an observedGeneration-only advance is not skipped.
+	instance.Status.ObservedGeneration = instance.Generation
 	if equality.Semantic.DeepEqual(origStatus, &instance.Status) {
 		return nil
 	}
