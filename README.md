@@ -508,13 +508,13 @@ spec:
 
 - `networkpolicy.enabled` (default `false`) creates a `NetworkPolicy` for the Schema Registry pods.
   When enabled, the policy allows ingress on the Schema Registry listener port from within the namespace
-  and egress to the Kafka bootstrap service (plus DNS resolution via kube-dns). It supports every port
+  and egress to the Kafka bootstrap service (plus DNS resolution on UDP/TCP port 53 to any destination). It supports every port
   published in the selected listener's bootstrap address list. NetworkPolicy is supported with **internal**
   Kafka listeners only; external listeners (NodePort/LoadBalancer/Route/Ingress) are rejected while the
   policy is enabled because their peer set cannot be expressed safely. Enable it to restrict pod traffic
-  in namespaces that enforce a default-deny policy. The DNS egress rule targets the standard kube-dns pods
-  (`k8s-app=kube-dns`) in the `kube-system` namespace; clusters running a custom DNS service (different
-  namespace or pod labels) need the policy adjusted manually.
+  in namespaces that enforce a default-deny policy. The DNS egress rule allows port 53 to any peer so
+  clusters running a custom DNS implementation (different namespace, pod labels, or node-local DNS) work
+  without editing the generated policy.
 - `networkpolicy.allowcrossnamespaceingress` (default `false`) allows ingress to the Schema Registry from
   all namespaces instead of only the namespace of the `StrimziSchemaRegistry` resource. Only meaningful
   when `networkpolicy.enabled` is `true`.

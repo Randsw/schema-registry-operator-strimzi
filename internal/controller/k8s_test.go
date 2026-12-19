@@ -3171,7 +3171,9 @@ func TestBuildNetworkPolicy(t *testing.T) {
 	}
 
 	// The DNS egress rule is required so the Schema Registry can resolve the
-	// Kafka bootstrap service name in default-deny namespaces.
+	// Kafka bootstrap service name in default-deny namespaces. It matches
+	// port 53 on any destination so non-standard cluster DNS implementations
+	// (custom namespace, pod labels or node-local DNS) keep working.
 	dns := np.Spec.Egress[1]
 	if len(dns.Ports) != 2 {
 		t.Fatalf("expected two ports (UDP+TCP 53) on the DNS egress rule, got %v", dns.Ports)
@@ -3187,24 +3189,8 @@ func TestBuildNetworkPolicy(t *testing.T) {
 	if dns.Ports[1].Protocol == nil || *dns.Ports[1].Protocol != corev1.ProtocolTCP {
 		t.Errorf("expected second DNS port protocol TCP, got %v", dns.Ports[1].Protocol)
 	}
-	if len(dns.To) != 1 {
-		t.Fatalf("expected one peer on the DNS egress rule, got %v", dns.To)
-	}
-	if dns.To[0].NamespaceSelector == nil || dns.To[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "kube-system" {
-		t.Errorf("expected DNS peer namespace selector kube-system, got %v", dns.To[0].NamespaceSelector)
-	}
-	if dns.To[0].PodSelector == nil || dns.To[0].PodSelector.MatchLabels["k8s-app"] != "kube-dns" {
-		t.Errorf("expected DNS peer pod selector k8s-app=kube-dns, got %v", dns.To[0].PodSelector)
-	}
-
-	// The DNS egress rule must be rendered from the documented constants, and
-	// the constants must keep matching the documented assumption (standard
-	// kube-dns in kube-system) — see the README NetworkPolicy section.
-	if dns.To[0].NamespaceSelector.MatchLabels[dnsNamespaceLabel] != dnsNamespaceName {
-		t.Errorf("expected DNS namespace selector from constants %s=%s, got %v", dnsNamespaceLabel, dnsNamespaceName, dns.To[0].NamespaceSelector.MatchLabels)
-	}
-	if dns.To[0].PodSelector.MatchLabels[dnsPodLabel] != dnsPodValue {
-		t.Errorf("expected DNS pod selector from constants %s=%s, got %v", dnsPodLabel, dnsPodValue, dns.To[0].PodSelector.MatchLabels)
+	if len(dns.To) != 0 {
+		t.Errorf("expected the DNS egress rule to allow any destination, got %v", dns.To)
 	}
 
 	// Inter-instance egress: replicas advertise their own pod IP as
@@ -3223,10 +3209,6 @@ func TestBuildNetworkPolicy(t *testing.T) {
 	}
 	if peers.Ports[0].Protocol == nil || *peers.Ports[0].Protocol != corev1.ProtocolTCP {
 		t.Errorf("expected inter-instance egress protocol TCP, got %v", peers.Ports[0].Protocol)
-	}
-	if dnsNamespaceLabel != "kubernetes.io/metadata.name" || dnsNamespaceName != "kube-system" || dnsPodLabel != "k8s-app" || dnsPodValue != "kube-dns" {
-		t.Errorf("DNS egress constants changed; update the README NetworkPolicy section to match the new assumption: %s=%s in namespace %s (label %s)",
-			dnsPodLabel, dnsPodValue, dnsNamespaceName, dnsNamespaceLabel)
 	}
 }
 

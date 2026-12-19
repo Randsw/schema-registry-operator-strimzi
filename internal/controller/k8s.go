@@ -73,16 +73,6 @@ const (
 	// the CR spec, so it is invisible to computeSpecHash and must be compared
 	// separately when detecting deployment drift.
 	bootstrapServersEnv = "SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS"
-
-	// DNS egress peer assumed by the rendered NetworkPolicy: the standard
-	// kube-dns pods in the kube-system namespace. Clusters running a custom
-	// DNS service (different namespace or pod labels, e.g. some CoreDNS
-	// deployments) need the policy adjusted — this assumption is documented
-	// in the README NetworkPolicy section.
-	dnsNamespaceLabel = "kubernetes.io/metadata.name"
-	dnsNamespaceName  = "kube-system"
-	dnsPodLabel       = "k8s-app"
-	dnsPodValue       = "kube-dns"
 )
 
 // selectorLabelsForStrimziSchemaRegistryOperator returns the stable identity
@@ -2228,24 +2218,11 @@ func buildNetworkPolicy(instance *strimziregistryoperatorv1beta1.StrimziSchemaRe
 					Ports: kafkaPortTargets,
 				},
 				{
-					// DNS resolution: the Schema Registry resolves the Kafka
-					// bootstrap service name via kube-dns. Without this rule
-					// the policy breaks name resolution in default-deny
-					// namespaces.
-					To: []networkingv1.NetworkPolicyPeer{
-						{
-							NamespaceSelector: &metav1.LabelSelector{
-								MatchLabels: map[string]string{
-									dnsNamespaceLabel: dnsNamespaceName,
-								},
-							},
-							PodSelector: &metav1.LabelSelector{
-								MatchLabels: map[string]string{
-									dnsPodLabel: dnsPodValue,
-								},
-							},
-						},
-					},
+					// DNS resolution: allow port 53 to any destination so
+					// cluster DNS keeps working in default-deny namespaces
+					// regardless of the DNS implementation, namespace or pod
+					// labels (kube-dns, custom CoreDNS, node-local DNS).
+					// Without this rule the policy breaks name resolution.
 					Ports: []networkingv1.NetworkPolicyPort{
 						{Protocol: &udp, Port: &dnsPortTarget},
 						{Protocol: &tcp, Port: &dnsPortTarget},
