@@ -1959,3 +1959,48 @@ func withTLSSecretNameIndex(builder *fake.ClientBuilder) *fake.ClientBuilder {
 			return []string{cr.Spec.TLSSecretName}
 		})
 }
+
+func TestSecretWatchPredicateManagedDataChange(t *testing.T) {
+	inst := newTestInstance()
+	owned := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            inst.Name + jksSecretSuffix,
+			Namespace:       inst.Namespace,
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
+		},
+		Data: map[string][]byte{"truststore.jks": []byte("original")},
+	}
+	p := secretWatchPredicate()
+
+	metadataOnly := owned.DeepCopy()
+	metadataOnly.Labels = map[string]string{"example.com/changed": "true"}
+	if p.Update(event.UpdateEvent{ObjectOld: owned.DeepCopy(), ObjectNew: metadataOnly}) {
+		t.Error("a metadata-only managed Secret update must not enqueue reconciliation")
+	}
+
+	dataChanged := owned.DeepCopy()
+	dataChanged.Data = map[string][]byte{"truststore.jks": []byte("corrupted")}
+	if !p.Update(event.UpdateEvent{ObjectOld: owned.DeepCopy(), ObjectNew: dataChanged}) {
+		t.Error("a managed Secret data change must enqueue reconciliation so corruption is repaired")
+	}
+
+	ownerStripped := owned.DeepCopy()
+	ownerStripped.OwnerReferences = nil
+	if !p.Update(event.UpdateEvent{ObjectOld: owned.DeepCopy(), ObjectNew: ownerStripped}) {
+		t.Error("an ownership transition on a managed Secret must enqueue reconciliation")
+	}
+
+	if !p.Update(event.UpdateEvent{
+		ObjectOld: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "user-tls", Namespace: inst.Namespace}},
+		ObjectNew: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "user-tls", Namespace: inst.Namespace}},
+	}) {
+		t.Error("uncontrolled user/Strimzi Secret updates must keep flowing")
+	}
+
+	if p.Create(event.CreateEvent{Object: owned.DeepCopy()}) {
+		t.Error("the operator's own managed Secret Create event must stay suppressed")
+	}
+	if !p.Delete(event.DeleteEvent{Object: owned.DeepCopy()}) {
+		t.Error("managed Secret Delete events must flow so the secret is recreated")
+	}
+}
