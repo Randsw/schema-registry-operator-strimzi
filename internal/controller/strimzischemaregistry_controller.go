@@ -745,14 +745,17 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	// JKS file) followed by a second rollout once the spec change landed. With
 	// the spec reconciled first, a rotation rollout is applied on the next
 	// pass against the current spec — never before it.
+	deploymentBase := found.DeepCopy()
 	updatedDep, specChanged, err := r.updateExistingDeployment(effectiveInstance, ctx, logger, found)
 	if err != nil {
 		logger.Error(err, "Failed to reconcile deployment spec changes")
 		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
 	}
 	if specChanged {
-		err = r.Update(ctx, updatedDep)
-		if err != nil {
+		// Patch from the snapshot taken before updateExistingDeployment
+		// mutated found: a merge patch carries only the drifted fields and
+		// cannot overwrite concurrent edits from other controllers.
+		if err = r.Patch(ctx, updatedDep, client.MergeFrom(deploymentBase)); err != nil {
 			logger.Error(err, "Failed to update deployment after spec change")
 			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
 		}
@@ -870,6 +873,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
 	}
 
+	serviceBase := foundSvc.DeepCopy()
 	// a pre-existing Service named after the CR must not be silently
 	// taken over from another controller. A foreign-owned Service is a hard
 	// conflict; an unowned Service is the one managed kind the operator still
@@ -905,7 +909,9 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		// controllers (cloud LoadBalancer, ExternalDNS) survive the update;
 		// operator-managed keys are added or updated in place.
 		foundSvc.Annotations = mergeServiceAnnotations(foundSvc.Annotations, desiredSvc.Annotations)
-		err = r.Update(ctx, foundSvc)
+		// Merge patch from the pre-mutation snapshot so concurrent foreign
+		// annotation/label edits are not overwritten.
+		err = r.Patch(ctx, foundSvc, client.MergeFrom(serviceBase))
 		if err != nil {
 			logger.Error(err, "Failed to update service after spec change")
 			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
@@ -1570,10 +1576,6 @@ func (r *StrimziSchemaRegistryReconciler) handleSASLSecretRotation(
 			logger.Error(err, "Failed to update deployment after KafkaUser secret changed")
 			return ctrl.Result{}, err
 		}
-		if err := r.Update(ctx, dep); err != nil {
-			logger.Error(err, "Failed to update deployment after KafkaUser secret changed")
-			return ctrl.Result{}, err
-		}
 		logger.Info("Deployment updated after KafkaUser secret changed", "Deployment.Name", instance.Name+deploySuffix, "Deployment.Namespace", instance.Namespace)
 		if r.Recorder != nil {
 			r.Recorder.Eventf(instance, nil, v1.EventTypeNormal, "SASLCredentialsRolled", "RollCredentials",
@@ -1661,11 +1663,15 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSASLUserSecret(
 	if _, err := r.ensureManagedBy(instance, dep, "Deployment", ownershipPolicyRejectUnowned); err != nil {
 		return nil, err
 	}
+	base := dep.DeepCopy()
 	if dep.Spec.Template.Annotations == nil {
 		dep.Spec.Template.Annotations = make(map[string]string)
 	}
 	dep.Spec.Template.Annotations[saslUserVersionKey] = userSecret.ResourceVersion
 	dep.Spec.Template.Annotations[saslUserContentHashKey] = secretDataHash(userSecret)
+	if err := r.Patch(ctx, dep, client.MergeFrom(base)); err != nil {
+		return nil, err
+	}
 	return dep, nil
 }
 
@@ -1709,11 +1715,12 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSecretVersion(
 	if current == secretVersion {
 		return false, nil
 	}
+	base := dep.DeepCopy()
 	if dep.Spec.Template.Annotations == nil {
 		dep.Spec.Template.Annotations = make(map[string]string)
 	}
 	dep.Spec.Template.Annotations[annotationKey] = secretVersion
-	if err := r.Update(ctx, dep); err != nil {
+	if err := r.Patch(ctx, dep, client.MergeFrom(base)); err != nil {
 		return false, err
 	}
 	logger.Info("Deployment rolled after "+reason,
@@ -1760,6 +1767,7 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSecretData(
 		// a steady-state reconcile stays a no-op.
 		return false, nil
 	}
+	base := dep.DeepCopy()
 	if dep.Spec.Template.Annotations == nil {
 		dep.Spec.Template.Annotations = make(map[string]string)
 	}
@@ -1767,7 +1775,7 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSecretData(
 		dep.Spec.Template.Annotations[contentHashKey] = contentHash
 	}
 	dep.Spec.Template.Annotations[versionKey] = secretVersion
-	if err := r.Update(ctx, dep); err != nil {
+	if err := r.Patch(ctx, dep, client.MergeFrom(base)); err != nil {
 		return false, err
 	}
 	logger.Info("Deployment rolled after "+reason,
@@ -2528,6 +2536,7 @@ func (r *StrimziSchemaRegistryReconciler) handleUserTLSSecretRotation(
 	if upToDate && (currentMount == "" || currentMount == expectedMount) {
 		return ctrl.Result{}, nil
 	}
+	base := dep.DeepCopy()
 	// When the user secret shape changed (pre-built keystore ↔
 	// kubernetes.io/tls) the Deployment mounts the wrong secret; repoint the
 	// mounts and env refs at the expected one in the same update that rolls
@@ -2540,7 +2549,7 @@ func (r *StrimziSchemaRegistryReconciler) handleUserTLSSecretRotation(
 	}
 	dep.Spec.Template.Annotations[tlsVersionKey] = userSecret.ResourceVersion
 	dep.Spec.Template.Annotations[tlsContentHashKey] = contentHash
-	if err := r.Update(ctx, dep); err != nil {
+	if err := r.Patch(ctx, dep, client.MergeFrom(base)); err != nil {
 		logger.Error(err, "Failed to roll deployment after user TLS secret rotation")
 		return ctrl.Result{}, err
 	}
