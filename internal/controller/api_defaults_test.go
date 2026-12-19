@@ -124,9 +124,8 @@ var _ = Describe("Deployment convergence and pod security defaults", func() {
 		result, err = reconciler.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
-		rvBefore := defaulted.ResourceVersion
 		Expect(k8sClient.Get(ctx, depKey, defaulted)).To(Succeed())
-		rvBefore = defaulted.ResourceVersion
+		rvBefore := defaulted.ResourceVersion
 
 		By("asserting a steady-state pass does not treat API-server defaults as drift")
 		result, err = reconciler.Reconcile(ctx, req)
