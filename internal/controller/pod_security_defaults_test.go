@@ -17,16 +17,13 @@ limitations under the License.
 package controller
 
 import (
-	"context"
 	"testing"
 
 	"github.com/go-logr/logr"
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
 	apps "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 )
 
@@ -64,42 +61,51 @@ func TestApplySecurePodDefaultsHardensTokenAndInitContainers(t *testing.T) {
 	}
 }
 
-func TestReconcileServingSuccessKeepsReady(t *testing.T) {
-	f := newSteadyStateFixture(t)
-	f.r.SchemaRegistryClient = &fakeSchemaRegistryClient{mode: "READWRITE", config: "backward"}
-	ctx := context.Background()
+func TestApplySecurePodDefaults(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = strimziregistryoperatorv1beta1.AddToScheme(scheme)
+	_ = apps.AddToScheme(scheme)
 
-	dep := &apps.Deployment{}
-	if err := f.r.Get(ctx, types.NamespacedName{Name: f.inst.Name + deploySuffix, Namespace: f.inst.Namespace}, dep); err != nil {
-		t.Fatalf("failed to get Deployment fixture: %v", err)
-	}
-	dep.Status = apps.DeploymentStatus{
-		Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, ObservedGeneration: dep.Generation,
-	}
-	if err := f.r.Status().Update(ctx, dep); err != nil {
-		t.Fatalf("failed to mark Deployment ready: %v", err)
-	}
-
-	result, err := reconcileFixture(t, f)
+	inst := newTestInstance()
+	inst.Spec.Template = corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+		Containers: []corev1.Container{{Name: "sr", Image: "confluentinc/cp-schema-registry:8.4.1"}},
+	}}
+	r := &StrimziSchemaRegistryReconciler{Scheme: scheme}
+	dep, _, err := r.buildDeploymentSpec(inst, "kafka:9092", "kafka-cluster", "", "", "", "", kafkaAuth{}, logr.Logger{})
 	if err != nil {
-		t.Fatalf("unexpected reconcile error: %v", err)
+		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != 0 {
-		t.Errorf("expected no requeue when serving succeeds, got %v", result.RequeueAfter)
+	sc := dep.Spec.Template.Spec.SecurityContext
+	if sc == nil || sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot {
+		t.Error("expected runAsNonRoot=true by default")
 	}
-	stored := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
-	if err := f.r.Get(ctx, types.NamespacedName{Name: f.inst.Name, Namespace: f.inst.Namespace}, stored); err != nil {
-		t.Fatalf("failed to get CR: %v", err)
+	if sc.SeccompProfile == nil || sc.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Error("expected seccomp RuntimeDefault by default")
 	}
-	serving := meta.FindStatusCondition(stored.Status.Conditions, "Serving")
-	if serving == nil || serving.Status != metav1.ConditionTrue {
-		t.Fatalf("expected Serving=True, got %+v", serving)
+	if sc.FSGroup == nil || *sc.FSGroup != 1000 {
+		t.Errorf("expected fsGroup 1000, got %v", sc.FSGroup)
 	}
-	ready := meta.FindStatusCondition(stored.Status.Conditions, "Ready")
-	if ready == nil || ready.Status != metav1.ConditionTrue || ready.Reason != "Ready" {
-		t.Fatalf("expected Ready=True/Ready, got %+v", ready)
+	container := dep.Spec.Template.Spec.Containers[0].SecurityContext
+	if container == nil || container.AllowPrivilegeEscalation == nil || *container.AllowPrivilegeEscalation {
+		t.Error("expected allowPrivilegeEscalation=false by default")
 	}
-	if stored.Status.Status != "Ok" {
-		t.Errorf("expected status.status Ok, got %q", stored.Status.Status)
+	if container.Capabilities == nil || len(container.Capabilities.Drop) != 1 || container.Capabilities.Drop[0] != "ALL" {
+		t.Errorf("expected all capabilities dropped, got %v", container.Capabilities)
+	}
+}
+
+func TestManagedSecretVolumeModeIsRestrictive(t *testing.T) {
+	inst := newTestInstance()
+	inst.Spec.SecureHTTP = true
+	volumes, mounts := buildPodVolumes(inst, inst.Name+tlsSecretSuffix, kafkaAuth{NeedsTruststore: true, NeedsKeystore: true})
+	if len(volumes) < 2 || len(mounts) < 2 {
+		t.Fatalf("expected JKS and REST TLS volumes, got %d volumes and %d mounts", len(volumes), len(mounts))
+	}
+	for _, volume := range volumes {
+		if volume.Secret != nil {
+			if volume.Secret.DefaultMode == nil || *volume.Secret.DefaultMode != 288 {
+				t.Errorf("expected Secret volume %q mode 0440, got %v", volume.Name, volume.Secret.DefaultMode)
+			}
+		}
 	}
 }

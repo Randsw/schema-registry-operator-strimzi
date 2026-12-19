@@ -37,8 +37,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-// TestReconcileTerminalInvalidStorageTopic guards M-2: a KafkaTopic with an
-// unsupported configuration is a terminal user error. Reconcile must record
+// TestReconcileTerminalInvalidStorageTopic covers a KafkaTopic with an
+// unsupported configuration: it is a terminal user error. Reconcile must record
 // Ready=False/InvalidStorageTopic, emit exactly one Warning event and return
 // without requeue or an error (no endless backoff). The KafkaTopic watch then
 // re-triggers reconciliation once the topic is repaired.
@@ -118,7 +118,7 @@ func TestReconcileTerminalInvalidStorageTopic(t *testing.T) {
 	}
 
 	// Repairing the topic must converge without an operator restart: the
-	// KafkaTopic watch enqueues this CR (P2.1), exercised here by reconciling.
+	// KafkaTopic watch enqueues this CR, exercised here by reconciling.
 	repaired := &kafka.KafkaTopic{}
 	if err := c.Get(ctx, types.NamespacedName{Name: topic.Name, Namespace: topic.Namespace}, repaired); err != nil {
 		t.Fatalf("failed to get the KafkaTopic: %v", err)
@@ -140,7 +140,7 @@ func TestReconcileTerminalInvalidStorageTopic(t *testing.T) {
 	}
 }
 
-// TestShouldRunOrphanedSecretGC covers the L-1 gate: the labeled GC List runs
+// TestShouldRunOrphanedSecretGC covers the GC gate: the labeled GC List runs
 // on CR creation/upgrade and on generation changes (e.g. a tlssecretname
 // rename), but not on every steady-state reconcile (including the periodic
 // TLS recheck).
@@ -170,6 +170,92 @@ func TestShouldRunOrphanedSecretGC(t *testing.T) {
 			}
 			if got := shouldRunOrphanedSecretGC(inst); got != tc.want {
 				t.Errorf("shouldRunOrphanedSecretGC() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidateManagedStorageTopic(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = strimziregistryoperatorv1beta1.AddToScheme(scheme)
+	_ = kafka.AddToScheme(scheme)
+
+	inst := newTestInstance()
+	inst.Spec.KafkastoreTopic = "registry-schemas"
+	replication := int32(3)
+	inst.Spec.KafkastoreTopicReplicationFactor = &replication
+
+	topic := func(partitions int32, replicas int32, config kafka.MapStringObject) *kafka.KafkaTopic {
+		return &kafka.KafkaTopic{
+			ObjectMeta: metav1.ObjectMeta{Name: "registry-schemas", Namespace: inst.Namespace},
+			Spec: &kafka.KafkaTopicSpec{
+				Partitions: &partitions,
+				Replicas:   &replicas,
+				Config:     config,
+			},
+		}
+	}
+
+	tests := []struct {
+		name          string
+		topic         *kafka.KafkaTopic
+		wantErr       string
+		wantMessage   string
+		wantConfigErr bool
+	}{
+		{name: "no KafkaTopic means externally managed", wantErr: ""},
+		{name: "valid compact single-partition topic", topic: topic(1, 3, kafka.MapStringObject{"cleanup.policy": "compact", "min.insync.replicas": "2"})},
+		{
+			name: "wrong partition count", topic: topic(2, 3, kafka.MapStringObject{"cleanup.policy": "compact"}),
+			wantErr: "exactly one partition", wantConfigErr: true,
+			wantMessage: "KafkaTopic default/registry-schemas must have exactly one partition for Schema Registry storage, got 2",
+		},
+		{
+			name: "wrong cleanup policy", topic: topic(1, 3, kafka.MapStringObject{"cleanup.policy": "delete"}),
+			wantErr: "cleanup.policy=compact", wantConfigErr: true,
+			wantMessage: "KafkaTopic default/registry-schemas must set config.cleanup.policy=compact, got delete",
+		},
+		{
+			// A combined policy is not the same as compact: the delete half
+			// would eventually drop schema history records.
+			name: "combined compact,delete cleanup policy", topic: topic(1, 3, kafka.MapStringObject{"cleanup.policy": "compact,delete"}),
+			wantErr: "cleanup.policy=compact", wantConfigErr: true,
+			wantMessage: "KafkaTopic default/registry-schemas must set config.cleanup.policy=compact, got compact,delete",
+		},
+		{
+			name: "too few replicas", topic: topic(1, 2, kafka.MapStringObject{"cleanup.policy": "compact"}),
+			wantErr: "below spec.kafkastoretopicreplicationfactor", wantConfigErr: true,
+			wantMessage: "KafkaTopic default/registry-schemas has 2 replicas, below spec.kafkastoretopicreplicationfactor=3",
+		},
+		{
+			name: "invalid min.insync.replicas", topic: topic(1, 3, kafka.MapStringObject{"cleanup.policy": "compact", "min.insync.replicas": "4"}),
+			wantErr: "invalid min.insync.replicas", wantConfigErr: true,
+			wantMessage: "KafkaTopic default/registry-schemas has invalid min.insync.replicas=4 for 3 replicas",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			objects := []runtime.Object{inst}
+			if tc.topic != nil {
+				objects = append(objects, tc.topic)
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(objects...).Build()
+			r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
+			err := r.validateManagedStorageTopic(context.Background(), inst)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("expected a valid topic, got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+			}
+			if got := isStorageTopicConfigError(err); got != tc.wantConfigErr {
+				t.Errorf("isStorageTopicConfigError(%v) = %v, want %v", err, got, tc.wantConfigErr)
+			}
+			if tc.wantMessage != "" && err.Error() != tc.wantMessage {
+				t.Errorf("expected the full actionable message %q, got %q", tc.wantMessage, err.Error())
 			}
 		})
 	}

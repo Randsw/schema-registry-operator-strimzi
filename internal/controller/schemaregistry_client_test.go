@@ -27,9 +27,11 @@ import (
 
 	"github.com/go-logr/logr"
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
+	apps "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/randsw/schema-registry-operator-strimzi/internal/testutil"
@@ -281,5 +283,45 @@ func TestHTTPSchemaRegistryClientErrors(t *testing.T) {
 	}
 	if err := client.PutConfig(ctx, server.URL, "full", nil); err == nil {
 		t.Error("expected an error for a 500 PUT /config response")
+	}
+}
+
+func TestReconcileServingSuccessKeepsReady(t *testing.T) {
+	f := newSteadyStateFixture(t)
+	f.r.SchemaRegistryClient = &fakeSchemaRegistryClient{mode: "READWRITE", config: "backward"}
+	ctx := context.Background()
+
+	dep := &apps.Deployment{}
+	if err := f.r.Get(ctx, types.NamespacedName{Name: f.inst.Name + deploySuffix, Namespace: f.inst.Namespace}, dep); err != nil {
+		t.Fatalf("failed to get Deployment fixture: %v", err)
+	}
+	dep.Status = apps.DeploymentStatus{
+		Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, ObservedGeneration: dep.Generation,
+	}
+	if err := f.r.Status().Update(ctx, dep); err != nil {
+		t.Fatalf("failed to mark Deployment ready: %v", err)
+	}
+
+	result, err := reconcileFixture(t, f)
+	if err != nil {
+		t.Fatalf("unexpected reconcile error: %v", err)
+	}
+	if result.RequeueAfter != 0 {
+		t.Errorf("expected no requeue when serving succeeds, got %v", result.RequeueAfter)
+	}
+	stored := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
+	if err := f.r.Get(ctx, types.NamespacedName{Name: f.inst.Name, Namespace: f.inst.Namespace}, stored); err != nil {
+		t.Fatalf("failed to get CR: %v", err)
+	}
+	serving := meta.FindStatusCondition(stored.Status.Conditions, "Serving")
+	if serving == nil || serving.Status != metav1.ConditionTrue {
+		t.Fatalf("expected Serving=True, got %+v", serving)
+	}
+	ready := meta.FindStatusCondition(stored.Status.Conditions, "Ready")
+	if ready == nil || ready.Status != metav1.ConditionTrue || ready.Reason != "Ready" {
+		t.Fatalf("expected Ready=True/Ready, got %+v", ready)
+	}
+	if stored.Status.Status != "Ok" {
+		t.Errorf("expected status.status Ok, got %q", stored.Status.Status)
 	}
 }
