@@ -1,3 +1,17 @@
+## [1.23.2](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.23.1...1.23.2) (2026-12-19)
+
+### 🦊 CI/CD
+
+* **deps:** bump github.com/onsi/ginkgo/v2 from 2.35.0 to 2.36.0 ([#379](https://github.com/Randsw/schema-registry-operator-strimzi/issues/379)) ([bd443b9](https://github.com/Randsw/schema-registry-operator-strimzi/commit/bd443b9b8ea3ed243f32c451a51f15493260189d))
+* **deps:** bump github.com/onsi/ginkgo/v2 from 2.36.0 to 2.37.0 ([#385](https://github.com/Randsw/schema-registry-operator-strimzi/issues/385)) ([1ba0d22](https://github.com/Randsw/schema-registry-operator-strimzi/commit/1ba0d22c6d87c8ecb11043e055e737221ae5d217))
+* **deps:** bump github.com/onsi/gomega from 1.44.0 to 1.45.0 ([#378](https://github.com/Randsw/schema-registry-operator-strimzi/issues/378)) ([3ca1706](https://github.com/Randsw/schema-registry-operator-strimzi/commit/3ca1706d3f684316fa664aee33c7f4fc3354695e))
+* **deps:** bump github.com/scholzj/strimzi-go from 0.12.0 to 0.12.1 ([#383](https://github.com/Randsw/schema-registry-operator-strimzi/issues/383)) ([143ffaa](https://github.com/Randsw/schema-registry-operator-strimzi/commit/143ffaa4e3ab8687ad2a9e551d18e62c42679b9e))
+* **deps:** bump k8s.io/apiextensions-apiserver from 0.37.3 to 0.37.4 ([#382](https://github.com/Randsw/schema-registry-operator-strimzi/issues/382)) ([c689f58](https://github.com/Randsw/schema-registry-operator-strimzi/commit/c689f580c641b2eb473ccf2c53f9c52c59b9cf7f))
+
+### 🛠 Fixes
+
+* phase 1 critical bug fixes and failure handling ([#386](https://github.com/Randsw/schema-registry-operator-strimzi/issues/386)) ([59a6eda](https://github.com/Randsw/schema-registry-operator-strimzi/commit/59a6eda68eccf31229e85ac355ee19ac659cf812))
+
 ## [1.23.1](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.23.0...1.23.1) (2026-12-12)
 
 ### 🛠 Fixes
