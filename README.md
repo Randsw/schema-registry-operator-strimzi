@@ -701,7 +701,10 @@ therefore rejected by admission (and re-checked by the operator with
 InvalidSpec`, plus a Warning event): no Deployment is created. Set
 `replicas` to 1 or `securehttp` to `false` until a later release reintroduces
 HTTPS HA with forced-follower and failover coverage. The previous manual
-truststore/endpoint-identification workaround is no longer accepted.
+truststore/endpoint-identification workaround is no longer accepted. The
+proposed per-pod identity design (one single-replica Deployment, headless
+Service and certificate per ordinal) is documented in
+[docs/audit-remediation/https-multi-replica-design.md](docs/audit-remediation/https-multi-replica-design.md).
 
 ### Multiple CRs sharing one Kafka cluster
 
