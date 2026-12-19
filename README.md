@@ -957,6 +957,15 @@ fetch it back, check the compatibility level). Because schemas are persisted
 to the `registry-schemas` Kafka topic, a successful round-trip proves the
 Kafka connection works with the scenario's security protocol.
 
+In addition to the four protocol matrix jobs and the namespace-scoped install,
+dedicated jobs cover: a cert-manager `spec.certificate` install (issuer gate,
+issuance and renewal rollout); compatibility against a second Strimzi version;
+installing the CR and operator before the Kafka cluster exists (asserting
+`DependencyNotReady` and later convergence); and a namespace-wide default-deny
+NetworkPolicy with a non-kube-dns cluster DNS backend. The SASL_SSL matrix job
+also exercises an insufficient-ACL KafkaUser (asserting `Serving=False` and
+recovery after repairing the ACLs).
+
 To run a single scenario locally against an existing kind cluster:
 
 ```bash
