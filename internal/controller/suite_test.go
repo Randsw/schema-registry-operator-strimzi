@@ -56,6 +56,7 @@ var cancel context.CancelFunc
 const kafkaCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.3.1/install/cluster-operator/040-Crd-kafka.yaml"
 const kafkaUserCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.3.1/install/cluster-operator/044-Crd-kafkauser.yaml"
 const kafkaTopicCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.3.1/install/cluster-operator/043-Crd-kafkatopic.yaml"
+const kafkaNodePoolCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.3.1/install/cluster-operator/045-Crd-kafkanodepool.yaml"
 
 // DownloadCRD downloads a CRD from a URL and converts it to *apiextensionsv1.CustomResourceDefinition
 func DownloadCRD(ctx context.Context, url string) (*apiextensionsv1.CustomResourceDefinition, error) {
@@ -124,6 +125,11 @@ var _ = BeforeSuite(func() {
 		Fail(fmt.Sprintf("Failed to download KafkaTopic CRD: %v", err))
 	}
 
+	kafkaNodePoolCRD, err := DownloadCRD(ctx, kafkaNodePoolCRDUrl)
+	if err != nil {
+		Fail(fmt.Sprintf("Failed to download KafkaNodePool CRD: %v", err))
+	}
+
 	CRDs := []*apiextensionsv1.CustomResourceDefinition{}
 
 	CRDs = append(CRDs, kafkaCRD)
@@ -131,6 +137,8 @@ var _ = BeforeSuite(func() {
 	CRDs = append(CRDs, kafkaUserCRD)
 
 	CRDs = append(CRDs, kafkaTopicCRD)
+
+	CRDs = append(CRDs, kafkaNodePoolCRD)
 
 	By("bootstrapping test environment")
 	testEnv = &envtest.Environment{
