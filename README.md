@@ -527,6 +527,13 @@ spec:
       allowcrossnamespaceingress: true
   ```
 
+- The operator creates a `PodDisruptionBudget` named `<name>-pdb` with
+  `maxUnavailable: 1` selecting the Schema Registry pods, so node drains and
+  cluster upgrades evict at most one replica at a time (a single replica can
+  still be drained). The Schema Registry container (first container in
+  `spec.template`) gets a default `preStop` hook (`/bin/sh -c "sleep 5"`) to
+  let kube-proxy withdraw endpoints before SIGTERM; a user-provided `preStop`
+  hook wins. Both are owned by the CR and garbage-collected with it.
 - Managed Schema Registry pods receive secure defaults when the template leaves
   them unset: `runAsNonRoot: true`, seccomp `RuntimeDefault`, no privilege
   escalation, all Linux capabilities dropped and `fsGroup: 1000`; operator

@@ -17,9 +17,10 @@ import (
 //   - Services are the only managed kind that may adopt an unowned object:
 //     the historical adoption path is kept so manually created Services keep
 //     working, and it is announced with a ServiceAdopted event.
-//   - Deployments, NetworkPolicies and operator-managed Secrets refuse
-//     unowned objects. Adopting a same-name workload or Secret could destroy
-//     unrelated data, so users must remove or rename the object first.
+//   - Deployments, NetworkPolicies, PodDisruptionBudgets and operator-managed
+//     Secrets refuse unowned objects. Adopting a same-name workload or Secret
+//     could destroy unrelated data, so users must remove or rename the object
+//     first.
 const (
 	ownershipPolicyRejectUnowned = false
 	ownershipPolicyAdoptUnowned  = true
