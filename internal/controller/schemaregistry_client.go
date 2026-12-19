@@ -36,6 +36,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
+// servingRecheckInterval is how often a failed REST serving check is retried
+// (jittered). Without it a Serving=False condition set during one reconcile
+// stays stale until an unrelated event arrives (M3).
+const servingRecheckInterval = time.Minute
+
 // SchemaRegistryClient is the narrow REST surface the reconciler uses for
 // functional readiness and live configuration. It is injected (nil disables
 // the feature, exactly like KafkaWatchMapper) so unit tests can fake it and
@@ -205,15 +210,15 @@ func (r *StrimziSchemaRegistryReconciler) reconcileFunctionalState(
 	ctx context.Context,
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	logger logr.Logger,
-) {
+) bool {
 	if r.SchemaRegistryClient == nil {
-		return
+		return false
 	}
 	baseURL := schemaRegistryBaseURL(instance)
 	tlsConf, ok := r.schemaRegistryTLSConfig(ctx, instance, logger)
 	if !ok {
 		logger.V(1).Info("Skipping REST serving check: cannot establish trust for the REST endpoint")
-		return
+		return false
 	}
 
 	mode, err := r.SchemaRegistryClient.GetMode(ctx, baseURL, tlsConf)
@@ -225,7 +230,7 @@ func (r *StrimziSchemaRegistryReconciler) reconcileFunctionalState(
 			Message:            fmt.Sprintf("Schema Registry REST API is not reachable: %v", err),
 			ObservedGeneration: instance.Generation,
 		})
-		return
+		return true
 	}
 	if mode != "READWRITE" {
 		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
@@ -235,7 +240,7 @@ func (r *StrimziSchemaRegistryReconciler) reconcileFunctionalState(
 			Message:            fmt.Sprintf("Schema Registry mode is %q, want READWRITE", mode),
 			ObservedGeneration: instance.Generation,
 		})
-		return
+		return true
 	}
 	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
 		Type:               "Serving",
@@ -255,14 +260,15 @@ func (r *StrimziSchemaRegistryReconciler) reconcileFunctionalState(
 	current, err := r.SchemaRegistryClient.GetConfig(ctx, baseURL, tlsConf)
 	if err != nil {
 		logger.V(1).Info("Failed to read the live compatibility level", "Reason", err)
-		return
+		return false
 	}
 	if strings.EqualFold(current, want) {
-		return
+		return false
 	}
 	if err := r.SchemaRegistryClient.PutConfig(ctx, baseURL, want, tlsConf); err != nil {
 		logger.Error(err, "Failed to update the live compatibility level", "Current", current, "Desired", want)
-		return
+		return false
 	}
 	logger.Info("Updated the live compatibility level", "Previous", current, "Desired", want)
+	return false
 }
