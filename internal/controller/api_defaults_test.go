@@ -135,6 +135,14 @@ var _ = Describe("Deployment convergence and pod security defaults", func() {
 		Expect(k8sClient.Get(ctx, depKey, after)).To(Succeed())
 		Expect(after.ResourceVersion).To(Equal(rvBefore),
 			"the defaulted Deployment must not be rewritten when the spec hash matches")
+
+		By("asserting the CR status surfaces observedGeneration and Deployment fields")
+		stored := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
+		Expect(k8sClient.Get(ctx, f.key, stored)).To(Succeed())
+		Expect(stored.Status.ObservedGeneration).To(Equal(stored.Generation))
+		Expect(stored.Status.Replicas).To(Equal(int32(1)))
+		Expect(stored.Status.DeploymentStrategy).To(Equal(string(appsv1.RollingUpdateDeploymentStrategyType)))
+		Expect(stored.Status.ObservedGeneration).NotTo(BeZero())
 	})
 
 	It("disables the service account token automount and hardens init containers", func() {

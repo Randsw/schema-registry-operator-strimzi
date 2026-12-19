@@ -304,6 +304,38 @@ type StrimziSchemaRegistryStatus struct {
 	// +patchStrategy=merge
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
 
+	// ObservedGeneration is the latest metadata.generation observed by the
+	// operator for this StrimziSchemaRegistry.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Replicas is the desired number of Schema Registry replicas.
+	// +optional
+	Replicas int32 `json:"replicas,omitempty"`
+
+	// ReadyReplicas is the number of ready Schema Registry replicas reported
+	// by the managed Deployment.
+	// +optional
+	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
+
+	// DeploymentStrategy is the rollout strategy observed on the managed
+	// Deployment (for example RollingUpdate or Recreate).
+	// +optional
+	DeploymentStrategy string `json:"deploymentStrategy,omitempty"`
+
+	// DeploymentPaused reports whether the managed Deployment is manually
+	// paused. A paused Deployment surfaces Ready=False/DeploymentPaused.
+	// +optional
+	DeploymentPaused bool `json:"deploymentPaused,omitempty"`
+
+	// RevisionHistoryLimit is the observed Deployment revisionHistoryLimit.
+	// +optional
+	RevisionHistoryLimit *int32 `json:"revisionHistoryLimit,omitempty"`
+
+	// MinReadySeconds is the observed Deployment minReadySeconds.
+	// +optional
+	MinReadySeconds int32 `json:"minReadySeconds,omitempty"`
+
 	// Status of the Schema Registry deployment. One of Ok (the Deployment is
 	// ready), NotReady (starting or not converged), InvalidSpec (the spec
 	// combination is invalid, e.g. clientauth without securehttp),
@@ -319,6 +351,9 @@ type StrimziSchemaRegistryStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Status",type="string",JSONPath=".status.status",description="The status of Schema Registry"
+// +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type==\"Ready\")].status",description="The Ready condition status"
+// +kubebuilder:printcolumn:name="Replicas",type="integer",JSONPath=".status.readyReplicas",description="Ready Schema Registry replicas"
+// +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp",description="Creation timestamp of the Schema Registry"
 // StrimziSchemaRegistry is the Schema for the strimzischemaregistries API
 type StrimziSchemaRegistry struct {
 	metav1.TypeMeta   `json:",inline"`

@@ -731,7 +731,12 @@ func TestSecretWatchPredicate(t *testing.T) {
 			},
 		}
 	}
-	userSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "user-tls-secret", Namespace: "default"}}
+	unrelated := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "unrelated-token", Namespace: "default"}}
+	userSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "user-tls-secret", Namespace: "default"},
+		Type:       corev1.SecretTypeTLS,
+		Data:       map[string][]byte{"tls.crt": []byte("cert"), "tls.key": []byte("key")},
+	}
 	p := secretWatchPredicate()
 
 	t.Run("operator-owned secret Create/Update/Generic events are suppressed", func(t *testing.T) {
@@ -753,6 +758,38 @@ func TestSecretWatchPredicate(t *testing.T) {
 		}
 	})
 
+	t.Run("unrelated cluster-wide secrets are filtered out", func(t *testing.T) {
+		if p.Create(event.CreateEvent{Object: unrelated}) {
+			t.Error("expected an unrelated Secret Create event to be filtered")
+		}
+		if p.Update(event.UpdateEvent{ObjectOld: unrelated, ObjectNew: unrelated}) {
+			t.Error("expected an unrelated Secret Update event to be filtered")
+		}
+		if p.Generic(event.GenericEvent{Object: unrelated}) {
+			t.Error("expected an unrelated Secret Generic event to be filtered")
+		}
+	})
+
+	t.Run("valid user TLS and Strimzi secret shapes flow", func(t *testing.T) {
+		cases := []*corev1.Secret{
+			{ObjectMeta: metav1.ObjectMeta{Name: "jks-user", Namespace: "default"}, Data: map[string][]byte{"tls-keystore.jks": []byte("x")}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "pem-user", Namespace: "default"}, Type: corev1.SecretTypeTLS},
+			{ObjectMeta: metav1.ObjectMeta{Name: "kafka-user", Namespace: "default"}, Data: map[string][]byte{"sasl.jaas.config": []byte("x")}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "lbl", Namespace: "default", Labels: map[string]string{strimziClusterLabel: "kafka"}}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "kafka-cluster-cluster-ca", Namespace: "default"}},
+		}
+		for _, secret := range cases {
+			if !p.Create(event.CreateEvent{Object: secret}) {
+				t.Errorf("expected %q to pass the Secret pre-filter", secret.Name)
+			}
+		}
+		// A previously valid TLS secret corrupted to an empty Opaque secret
+		// must still flow so validation reports InvalidTLSSecret.
+		if !p.Update(event.UpdateEvent{ObjectOld: userSecret, ObjectNew: unrelated}) {
+			t.Error("expected a valid TLS secret turning invalid to pass the pre-filter")
+		}
+	})
+
 	t.Run("uncontrolled secrets flow for every event type", func(t *testing.T) {
 		if !p.Create(event.CreateEvent{Object: userSecret}) {
 			t.Error("expected the Create event of an uncontrolled secret to pass through")
@@ -770,7 +807,7 @@ func TestSecretWatchPredicate(t *testing.T) {
 
 	t.Run("secrets controlled by another kind are not suppressed", func(t *testing.T) {
 		// The suppression must key on the StrimziSchemaRegistry controller
-		// kind; a secret owned by e.g. a Deployment keeps flowing.
+		// kind; a relevant secret owned by e.g. a Deployment keeps flowing.
 		foreign := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "foreign-secret",
@@ -783,6 +820,7 @@ func TestSecretWatchPredicate(t *testing.T) {
 					Controller: ptr.To(true),
 				}},
 			},
+			Type: corev1.SecretTypeTLS,
 		}
 		if !p.Create(event.CreateEvent{Object: foreign}) {
 			t.Error("expected the Create event of a foreign-controlled secret to pass through")
@@ -1991,10 +2029,16 @@ func TestSecretWatchPredicateManagedDataChange(t *testing.T) {
 	}
 
 	if !p.Update(event.UpdateEvent{
-		ObjectOld: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "user-tls", Namespace: inst.Namespace}},
-		ObjectNew: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "user-tls", Namespace: inst.Namespace}},
+		ObjectOld: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "user-tls", Namespace: inst.Namespace}, Type: corev1.SecretTypeTLS},
+		ObjectNew: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "user-tls", Namespace: inst.Namespace}, Type: corev1.SecretTypeTLS},
 	}) {
-		t.Error("uncontrolled user/Strimzi Secret updates must keep flowing")
+		t.Error("uncontrolled user TLS Secret updates must keep flowing")
+	}
+	if p.Update(event.UpdateEvent{
+		ObjectOld: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: inst.Namespace}},
+		ObjectNew: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: inst.Namespace}},
+	}) {
+		t.Error("unrelated uncontrolled Secret updates must be filtered out")
 	}
 
 	if p.Create(event.CreateEvent{Object: owned.DeepCopy()}) {

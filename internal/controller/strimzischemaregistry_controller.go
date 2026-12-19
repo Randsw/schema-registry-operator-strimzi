@@ -361,8 +361,8 @@ func preBuiltKeystoreMaterialError(secretName string, secret *v1.Secret, keystor
 // +kubebuilder:rbac:groups=strimziregistryoperator.randsw.code,resources=strimzischemaregistries,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=strimziregistryoperator.randsw.code,resources=strimzischemaregistries/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=strimziregistryoperator.randsw.code,resources=strimzischemaregistries/finalizers,verbs=update
-// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;delete
-// +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
@@ -373,6 +373,244 @@ func preBuiltKeystoreMaterialError(secretName string, secret *v1.Secret, keystor
 // +kubebuilder:rbac:groups=kafka.strimzi.io,resources=kafkatopics,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kafka.strimzi.io,resources=kafkanodepools,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
+
+// validatedSpec carries the inputs produced by validateSpec for the workload
+// convergence stage: the (possibly cert-manager-synthesized) CR copy, the
+// effective instance with the resolved replication factor, and the Kafka
+// cluster name.
+type validatedSpec struct {
+	instance           *strimziregistryoperatorv1beta1.StrimziSchemaRegistry
+	effective          *strimziregistryoperatorv1beta1.StrimziSchemaRegistry
+	strimziClusterName string
+}
+
+// validateSpec runs every spec, certificate, secret, cluster-label, storage
+// topic and replication-factor validation before any workload resource is
+// rendered. Invalid or terminal states write their status and events, run
+// credential convergence so rotations are never frozen, and return done=true
+// with the resulting Reconcile result. On success it returns the effective CR
+// for workload rendering.
+func (r *StrimziSchemaRegistryReconciler) validateSpec(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
+	logger logr.Logger,
+) (*validatedSpec, ctrl.Result, bool, error) {
+	var err error
+	// Validate the CR name and arbitrary configuration before any resource is
+	// rendered.
+	for _, validation := range []struct {
+		reason  string
+		message string
+	}{
+		{reason: "InvalidName", message: nameValidationError(instance)},
+		{reason: "InvalidClusterLabel", message: clusterLabelValidationError(instance)},
+		{reason: "InvalidConfiguration", message: configurationValidationError(instance)},
+		{reason: "InvalidCertificateConfiguration", message: certificateValidationError(instance)},
+	} {
+		if validation.message == "" {
+			continue
+		}
+		logger.Info("Invalid StrimziSchemaRegistry spec; skipping reconciliation", "Reason", validation.reason)
+		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
+			validation.reason, validation.message, "Validate"); err != nil {
+			return nil, ctrl.Result{}, true, err
+		}
+		result, err := r.convergeCredentials(ctx, instance, origStatus, logger)
+		return nil, result, true, err
+	}
+
+	// Validate that ClientAuth is only enabled when SecureHTTP is enabled.
+	if msg := clientAuthValidationError(instance); msg != "" {
+		logger.Info("Invalid ClientAuth configuration; skipping reconciliation")
+		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
+			"ClientAuthRequiresSecureHTTP",
+			"spec.clientauth is set but spec.securehttp is false; mutual TLS on the REST API will not be enabled",
+			"Validate",
+			warningEvent{
+				reason:  "ReconciliationSkipped",
+				action:  "Validate",
+				message: "reconciliation is skipped until the invalid spec.clientauth/spec.securehttp combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled",
+			}); err != nil {
+			return nil, ctrl.Result{}, true, err
+		}
+		result, err := r.convergeCredentials(ctx, instance, origStatus, logger)
+		return nil, result, true, err
+	}
+
+	// Validate that multiple replicas are not combined with an
+	// operator-generated REST API TLS certificate: inter-instance HTTPS
+	// forwarding between replicas fails TLS verification (the generated
+	// certificate covers DNS names only, not the per-pod addresses).
+	if msg := httpsMultiReplicaValidationError(instance); msg != "" {
+		logger.Info("Invalid multi-replica HTTPS configuration; skipping reconciliation")
+		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
+			"ReplicasRequireUserTLSSecret", msg, "Validate",
+			warningEvent{
+				reason:  "ReconciliationSkipped",
+				action:  "Validate",
+				message: "reconciliation is skipped until the unsupported spec.replicas/spec.securehttp/spec.tlssecretname combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled",
+			}); err != nil {
+			return nil, ctrl.Result{}, true, err
+		}
+		result, err := r.convergeCredentials(ctx, instance, origStatus, logger)
+		return nil, result, true, err
+	}
+
+	// Validate that spec.service.nodeport is not combined with a ClusterIP
+	// service: the API server rejects nodePort on a ClusterIP Service
+	// ("nodePort: Forbidden"), which would deadlock reconciliation in a
+	// ReconcileError loop. Skip reconciliation entirely, mirroring the other
+	// invalid-spec handling, so an existing Deployment keeps serving.
+	if msg := serviceValidationError(instance); msg != "" {
+		logger.Info("Invalid Service nodePort configuration; skipping reconciliation")
+		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
+			"NodePortRequiresNonClusterIP", msg, "Validate",
+			warningEvent{
+				reason:  "ReconciliationSkipped",
+				action:  "Validate",
+				message: "reconciliation is skipped until the invalid spec.service.nodeport/spec.service.type combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled",
+			}); err != nil {
+			return nil, ctrl.Result{}, true, err
+		}
+		result, err := r.convergeCredentials(ctx, instance, origStatus, logger)
+		return nil, result, true, err
+	}
+
+	// cert-manager integration: reconcile the operator-managed Certificate and
+	// gate the Deployment on its Ready condition, then synthesize the issued
+	// secret as the effective spec.tlssecretname so the existing PEM→JKS
+	// pipeline, validation and rotation code paths apply unchanged.
+	if instance.Spec.Certificate != nil {
+		ready, certErr := r.reconcileCertificate(ctx, instance, logger)
+		if certErr != nil {
+			if isCertManagerUnavailable(certErr) {
+				logger.Info("cert-manager is not available; skipping reconciliation", "Reason", certErr)
+				r.setCertificateGatingStatus(ctx, instance, origStatus, logger, false,
+					"CertManagerUnavailable", certErr.Error())
+				return nil, ctrl.Result{RequeueAfter: 5 * time.Minute}, true, nil
+			}
+			logger.Error(certErr, "Failed to reconcile the cert-manager Certificate")
+			result, err := r.reconcileFailure(ctx, instance, origStatus, logger, certErr)
+			return nil, result, true, err
+		}
+		if !ready {
+			r.setCertificateGatingStatus(ctx, instance, origStatus, logger, false,
+				"CertificateNotReady", fmt.Sprintf("cert-manager Certificate %s/%s is not Ready yet; waiting for issuance", instance.Namespace, certManagerCertificateName(instance)))
+			// The Certificate watch re-triggers reconciliation when issuance
+			// completes. Without that watch (cert-manager CRD absent at operator
+			// start) schedule a bounded fallback recheck so the instance does not
+			// stall until an unrelated event arrives.
+			if !r.certManagerWatchRegistered {
+				return nil, ctrl.Result{RequeueAfter: jitteredRecheckInterval(time.Minute)}, true, nil
+			}
+			return nil, ctrl.Result{}, true, nil
+		}
+		r.setCertificateGatingStatus(ctx, instance, origStatus, logger, true,
+			"Ready", "cert-manager Certificate is Ready")
+		// Use the issued secret through the existing user-TLS machinery.
+		instance = instance.DeepCopy()
+		instance.Spec.TLSSecretName = certManagerTLSSecretName(instance)
+	}
+
+	// Validate the user-provided REST API TLS secret before building or
+	// updating the Deployment. A missing secret or missing/empty required keys
+	// would render a Deployment whose pods can never start (stuck in
+	// CreateContainerConfigError or a Schema Registry crash loop) with no
+	// operator-visible signal. Surface the failure on the CR status and via a
+	// Warning event, and skip reconciliation until the secret is fixed: the
+	// Secret watch re-triggers reconciliation when the user updates it.
+	if instance.Spec.SecureHTTP && instance.Spec.TLSSecretName != "" {
+		userTLSSecret := &v1.Secret{}
+		err = r.Get(ctx, types.NamespacedName{Name: instance.Spec.TLSSecretName, Namespace: instance.Namespace}, userTLSSecret)
+		if err != nil && !errors.IsNotFound(err) {
+			logger.Error(err, "Failed to get user-provided TLS secret", "Secret.Name", instance.Spec.TLSSecretName)
+			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+			return nil, ctrl.Result{}, true, err
+		}
+		var userTLSSecretObj *v1.Secret
+		if err == nil {
+			userTLSSecretObj = userTLSSecret
+		}
+		if msg := validateUserTLSSecret(instance, userTLSSecretObj); msg != "" {
+			logger.Info("Invalid user-provided TLS secret; skipping reconciliation", "Secret.Name", instance.Spec.TLSSecretName, "Reason", msg)
+			if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidTLSSecret",
+				"InvalidTLSSecret", msg, "Validate"); err != nil {
+				return nil, ctrl.Result{}, true, err
+			}
+			// The Secret watch re-enqueues reconciliation when the user fixes
+			// the secret, so no self-requeue is needed. The former fixed 60s
+			// requeue hammered the API server for permanently broken secrets.
+			// Credential rotation still runs so an invalid secret does
+			// not freeze CA rebuilds or REST TLS renewal.
+			result, err := r.convergeCredentials(ctx, instance, origStatus, logger)
+			return nil, result, true, err
+		}
+		if isPEMTLSSecret(userTLSSecretObj) && r.Recorder != nil {
+			servingNames := []string{
+				instance.Name,
+				instance.Name + "." + instance.Namespace,
+				instance.Name + "." + instance.Namespace + ".svc",
+			}
+			for _, warning := range certprocessor.PEMCertificateWarnings(string(userTLSSecretObj.Data["tls.crt"]), servingNames...) {
+				r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "TLSSecretWarning", "Validate", "%s", warning)
+			}
+		}
+	}
+
+	// Get the strimzi cluster name from the CR labels
+	strimziClusterName, err := getStrimziClusterName(instance)
+	if err != nil {
+		logger.Error(err, "Failed to get strimzi cluster name from labels")
+		result, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, result, true, err
+	}
+
+	// Validate the storage topic when Strimzi manages it through a KafkaTopic
+	// CR, before a wrong topic shape can lose schema history. A wrong
+	// topic configuration is terminal user error, not a transient failure:
+	// record Ready=False/InvalidStorageTopic, emit one Warning event and do
+	// not requeue. The KafkaTopic watch re-triggers reconciliation when
+	// the topic is repaired.
+	if err = r.validateManagedStorageTopic(ctx, instance); err != nil {
+		if isStorageTopicConfigError(err) {
+			logger.Info("Invalid storage topic configuration; skipping reconciliation", "Reason", err)
+			if statusErr := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidStorageTopic",
+				"InvalidStorageTopic", err.Error(), "Validate"); statusErr != nil {
+				return nil, ctrl.Result{}, true, statusErr
+			}
+			result, err := r.convergeCredentials(ctx, instance, origStatus, logger)
+			return nil, result, true, err
+		}
+		logger.Error(err, "Storage topic validation failed")
+		if isDependencyNotReady(err) {
+			result, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return nil, result, true, err
+		}
+		monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+		r.setReconcileErrorStatus(ctx, instance, origStatus, logger, err)
+		if r.Recorder != nil {
+			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "StorageTopicInvalid", "Validate", "%s", err.Error())
+		}
+		return nil, ctrl.Result{}, true, err
+	}
+
+	// Resolve the effective storage topic replication factor from the Kafka
+	// broker count: validate an explicit value against it, and default it on
+	// small clusters where Confluent's built-in default of 3 cannot be met.
+	// The effective copy is used only for rendering the Deployment.
+	effectiveInstance, err := r.resolveTopicReplicationFactor(ctx, instance, strimziClusterName, logger)
+	if err != nil {
+		result, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, result, true, err
+	}
+
+	return &validatedSpec{
+		instance:           instance,
+		effective:          effectiveInstance,
+		strimziClusterName: strimziClusterName,
+	}, ctrl.Result{}, false, nil
+}
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -439,425 +677,54 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		r.gcOrphanedSecrets(ctx, instance, logger)
 	}
 
-	// Validate the CR name and arbitrary configuration before any resource is
-	// rendered.
-	for _, validation := range []struct {
-		reason  string
-		message string
-	}{
-		{reason: "InvalidName", message: nameValidationError(instance)},
-		{reason: "InvalidClusterLabel", message: clusterLabelValidationError(instance)},
-		{reason: "InvalidConfiguration", message: configurationValidationError(instance)},
-		{reason: "InvalidCertificateConfiguration", message: certificateValidationError(instance)},
-	} {
-		if validation.message == "" {
-			continue
-		}
-		logger.Info("Invalid StrimziSchemaRegistry spec; skipping reconciliation", "Reason", validation.reason)
-		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "Ready",
-			Status:             metav1.ConditionFalse,
-			Reason:             validation.reason,
-			Message:            validation.message,
-			ObservedGeneration: instance.Generation,
-		})
-		instance.Status.Status = "InvalidSpec"
-		if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-			if err := r.Status().Update(ctx, instance); err != nil {
-				logger.Error(err, "Failed to update CR status")
-				monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-				return ctrl.Result{}, err
-			}
-		}
-		if r.Recorder != nil {
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, validation.reason, "Validate", "%s", validation.message)
-		}
-		return r.convergeCredentials(ctx, instance, origStatus, logger)
+	validated, validationResult, done, err := r.validateSpec(ctx, instance, origStatus, logger)
+	if done {
+		return validationResult, err
 	}
+	instance = validated.instance
+	effectiveInstance := validated.effective
+	strimziClusterName := validated.strimziClusterName
 
-	// Validate that ClientAuth is only enabled when SecureHTTP is enabled.
-	if msg := clientAuthValidationError(instance); msg != "" {
-		logger.Info("Invalid ClientAuth configuration; skipping reconciliation")
-		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "Ready",
-			Status:             metav1.ConditionFalse,
-			Reason:             "ClientAuthRequiresSecureHTTP",
-			Message:            msg,
-			ObservedGeneration: instance.Generation,
-		})
-		instance.Status.Status = "InvalidSpec"
-		if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-			if err := r.Status().Update(ctx, instance); err != nil {
-				logger.Error(err, "Failed to update CR status")
-				monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-				return ctrl.Result{}, err
-			}
-		}
-		if r.Recorder != nil {
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ClientAuthRequiresSecureHTTP", "Validate",
-				"spec.clientauth is set but spec.securehttp is false; mutual TLS on the REST API will not be enabled")
-			// reconciliation is skipped entirely for this invalid
-			// combination, so a previously created Deployment keeps serving
-			// with its current configuration and is no longer reconciled.
-			// Say so explicitly — the validation event above alone read like
-			// a mere mTLS downgrade.
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ReconciliationSkipped", "Validate",
-				"reconciliation is skipped until the invalid spec.clientauth/spec.securehttp combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled")
-		}
-		return r.convergeCredentials(ctx, instance, origStatus, logger)
+	updatedDep, tlsRecheck, result, done, err := r.convergeWorkload(ctx, instance, effectiveInstance, strimziClusterName, origStatus, logger)
+	if done {
+		return result, err
 	}
-
-	// Validate that multiple replicas are not combined with an
-	// operator-generated REST API TLS certificate: inter-instance HTTPS
-	// forwarding between replicas fails TLS verification (the generated
-	// certificate covers DNS names only, not the per-pod addresses).
-	if msg := httpsMultiReplicaValidationError(instance); msg != "" {
-		logger.Info("Invalid multi-replica HTTPS configuration; skipping reconciliation")
-		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "Ready",
-			Status:             metav1.ConditionFalse,
-			Reason:             "ReplicasRequireUserTLSSecret",
-			Message:            msg,
-			ObservedGeneration: instance.Generation,
-		})
-		instance.Status.Status = "InvalidSpec"
-		if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-			if err := r.Status().Update(ctx, instance); err != nil {
-				logger.Error(err, "Failed to update CR status")
-				monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-				return ctrl.Result{}, err
-			}
-		}
-		if r.Recorder != nil {
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ReplicasRequireUserTLSSecret", "Validate", "%s", msg)
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ReconciliationSkipped", "Validate",
-				"reconciliation is skipped until the unsupported spec.replicas/spec.securehttp/spec.tlssecretname combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled")
-		}
-		return r.convergeCredentials(ctx, instance, origStatus, logger)
-	}
-
-	// Validate that spec.service.nodeport is not combined with a ClusterIP
-	// service: the API server rejects nodePort on a ClusterIP Service
-	// ("nodePort: Forbidden"), which would deadlock reconciliation in a
-	// ReconcileError loop. Skip reconciliation entirely, mirroring the other
-	// invalid-spec handling, so an existing Deployment keeps serving.
-	if msg := serviceValidationError(instance); msg != "" {
-		logger.Info("Invalid Service nodePort configuration; skipping reconciliation")
-		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "Ready",
-			Status:             metav1.ConditionFalse,
-			Reason:             "NodePortRequiresNonClusterIP",
-			Message:            msg,
-			ObservedGeneration: instance.Generation,
-		})
-		instance.Status.Status = "InvalidSpec"
-		if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-			if err := r.Status().Update(ctx, instance); err != nil {
-				logger.Error(err, "Failed to update CR status")
-				monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-				return ctrl.Result{}, err
-			}
-		}
-		if r.Recorder != nil {
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "NodePortRequiresNonClusterIP", "Validate", "%s", msg)
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ReconciliationSkipped", "Validate",
-				"reconciliation is skipped until the invalid spec.service.nodeport/spec.service.type combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled")
-		}
-		return r.convergeCredentials(ctx, instance, origStatus, logger)
-	}
-
-	// cert-manager integration: reconcile the operator-managed Certificate and
-	// gate the Deployment on its Ready condition, then synthesize the issued
-	// secret as the effective spec.tlssecretname so the existing PEM→JKS
-	// pipeline, validation and rotation code paths apply unchanged.
-	if instance.Spec.Certificate != nil {
-		ready, certErr := r.reconcileCertificate(ctx, instance, logger)
-		if certErr != nil {
-			if isCertManagerUnavailable(certErr) {
-				logger.Info("cert-manager is not available; skipping reconciliation", "Reason", certErr)
-				r.setCertificateGatingStatus(ctx, instance, origStatus, logger, false,
-					"CertManagerUnavailable", certErr.Error())
-				return ctrl.Result{RequeueAfter: 5 * time.Minute}, nil
-			}
-			logger.Error(certErr, "Failed to reconcile the cert-manager Certificate")
-			return r.reconcileFailure(ctx, instance, origStatus, logger, certErr)
-		}
-		if !ready {
-			r.setCertificateGatingStatus(ctx, instance, origStatus, logger, false,
-				"CertificateNotReady", fmt.Sprintf("cert-manager Certificate %s/%s is not Ready yet; waiting for issuance", instance.Namespace, certManagerCertificateName(instance)))
-			// The Certificate watch re-triggers reconciliation when issuance
-			// completes. Without that watch (cert-manager CRD absent at operator
-			// start) schedule a bounded fallback recheck so the instance does not
-			// stall until an unrelated event arrives.
-			if !r.certManagerWatchRegistered {
-				return ctrl.Result{RequeueAfter: jitteredRecheckInterval(time.Minute)}, nil
-			}
-			return ctrl.Result{}, nil
-		}
-		r.setCertificateGatingStatus(ctx, instance, origStatus, logger, true,
-			"Ready", "cert-manager Certificate is Ready")
-		// Use the issued secret through the existing user-TLS machinery.
-		instance = instance.DeepCopy()
-		instance.Spec.TLSSecretName = certManagerTLSSecretName(instance)
-	}
-
-	// Validate the user-provided REST API TLS secret before building or
-	// updating the Deployment. A missing secret or missing/empty required keys
-	// would render a Deployment whose pods can never start (stuck in
-	// CreateContainerConfigError or a Schema Registry crash loop) with no
-	// operator-visible signal. Surface the failure on the CR status and via a
-	// Warning event, and skip reconciliation until the secret is fixed: the
-	// Secret watch re-triggers reconciliation when the user updates it.
-	if instance.Spec.SecureHTTP && instance.Spec.TLSSecretName != "" {
-		userTLSSecret := &v1.Secret{}
-		err = r.Get(ctx, types.NamespacedName{Name: instance.Spec.TLSSecretName, Namespace: instance.Namespace}, userTLSSecret)
-		if err != nil && !errors.IsNotFound(err) {
-			logger.Error(err, "Failed to get user-provided TLS secret", "Secret.Name", instance.Spec.TLSSecretName)
-			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-			return ctrl.Result{}, err
-		}
-		var userTLSSecretObj *v1.Secret
-		if err == nil {
-			userTLSSecretObj = userTLSSecret
-		}
-		if msg := validateUserTLSSecret(instance, userTLSSecretObj); msg != "" {
-			logger.Info("Invalid user-provided TLS secret; skipping reconciliation", "Secret.Name", instance.Spec.TLSSecretName, "Reason", msg)
-			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-				Type:               "Ready",
-				Status:             metav1.ConditionFalse,
-				Reason:             "InvalidTLSSecret",
-				Message:            msg,
-				ObservedGeneration: instance.Generation,
-			})
-			instance.Status.Status = "InvalidTLSSecret"
-			if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-				if err := r.Status().Update(ctx, instance); err != nil {
-					logger.Error(err, "Failed to update CR status")
-					monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-					return ctrl.Result{}, err
-				}
-			}
-			if r.Recorder != nil {
-				r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "InvalidTLSSecret", "Validate", "%s", msg)
-			}
-			// The Secret watch re-enqueues reconciliation when the user fixes
-			// the secret, so no self-requeue is needed. The former fixed 60s
-			// requeue hammered the API server for permanently broken secrets.
-			// Credential rotation still runs so an invalid secret does
-			// not freeze CA rebuilds or REST TLS renewal.
-			return r.convergeCredentials(ctx, instance, origStatus, logger)
-		}
-		if isPEMTLSSecret(userTLSSecretObj) && r.Recorder != nil {
-			servingNames := []string{
-				instance.Name,
-				instance.Name + "." + instance.Namespace,
-				instance.Name + "." + instance.Namespace + ".svc",
-			}
-			for _, warning := range certprocessor.PEMCertificateWarnings(string(userTLSSecretObj.Data["tls.crt"]), servingNames...) {
-				r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "TLSSecretWarning", "Validate", "%s", warning)
-			}
-		}
-	}
-
-	// Get the strimzi cluster name from the CR labels
-	strimziClusterName, err := getStrimziClusterName(instance)
-	if err != nil {
-		logger.Error(err, "Failed to get strimzi cluster name from labels")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
-
-	// Validate the storage topic when Strimzi manages it through a KafkaTopic
-	// CR, before a wrong topic shape can lose schema history. A wrong
-	// topic configuration is terminal user error, not a transient failure:
-	// record Ready=False/InvalidStorageTopic, emit one Warning event and do
-	// not requeue. The KafkaTopic watch re-triggers reconciliation when
-	// the topic is repaired.
-	if err = r.validateManagedStorageTopic(ctx, instance); err != nil {
-		if isStorageTopicConfigError(err) {
-			logger.Info("Invalid storage topic configuration; skipping reconciliation", "Reason", err)
-			changed := meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-				Type:               "Ready",
-				Status:             metav1.ConditionFalse,
-				Reason:             "InvalidStorageTopic",
-				Message:            err.Error(),
-				ObservedGeneration: instance.Generation,
-			})
-			instance.Status.Status = "InvalidStorageTopic"
-			if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-				if statusErr := r.Status().Update(ctx, instance); statusErr != nil {
-					logger.Error(statusErr, "Failed to update CR status")
-					return ctrl.Result{}, statusErr
-				}
-			}
-			if changed && r.Recorder != nil {
-				r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "InvalidStorageTopic", "Validate", "%s", err.Error())
-			}
-			return r.convergeCredentials(ctx, instance, origStatus, logger)
-		}
-		logger.Error(err, "Storage topic validation failed")
-		if isDependencyNotReady(err) {
-			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-		}
-		monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-		r.setReconcileErrorStatus(ctx, instance, origStatus, logger, err)
-		if r.Recorder != nil {
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "StorageTopicInvalid", "Validate", "%s", err.Error())
-		}
-		return ctrl.Result{}, err
-	}
-
-	// Resolve the effective storage topic replication factor from the Kafka
-	// broker count: validate an explicit value against it, and default it on
-	// small clusters where Confluent's built-in default of 3 cannot be met.
-	// The effective copy is used only for rendering the Deployment.
-	effectiveInstance, err := r.resolveTopicReplicationFactor(ctx, instance, strimziClusterName, logger)
+	servingNeedsRecheck, err := r.updateStatus(ctx, instance, origStatus, logger, updatedDep)
 	if err != nil {
 		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
 	}
+	result, done, err = r.convergeSupportingResources(ctx, instance, origStatus, logger)
+	if done {
+		return result, err
+	}
+	r.updateInstanceCountMetric(ctx)
+	// When an operator-managed REST API TLS secret is in use, schedule a
+	// periodic recheck so handleTLSCertExpiry runs even if no watch event
+	// ever fires again; otherwise a certificate could expire silently. A
+	// failed REST serving check schedules its own shorter jittered requeue so
+	// Serving=False is re-checked even without an external event.
+	requeueAfter := time.Duration(0)
+	if servingNeedsRecheck {
+		requeueAfter = jitteredRecheckInterval(servingRecheckInterval)
+	}
+	if tlsRecheck > 0 && (requeueAfter == 0 || tlsRecheck < requeueAfter) {
+		requeueAfter = tlsRecheck
+	}
+	if requeueAfter > 0 {
+		return ctrl.Result{RequeueAfter: requeueAfter}, nil
+	}
+	return ctrl.Result{}, nil
+}
 
-	// Check if the Deployment already exists, if not create a new one
-	found := &apps.Deployment{}
-	err = r.Get(ctx, types.NamespacedName{Name: instance.Name + deploySuffix, Namespace: instance.Namespace}, found)
-	if err != nil && errors.IsNotFound(err) {
-		// Define a new Deployment
-		deployment, err := r.createDeployment(effectiveInstance, ctx, logger)
-		if err != nil {
-			logger.Error(err, "Failed to create deployment")
-			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-		}
-		err = r.Create(ctx, deployment)
-		if err != nil {
-			logger.Error(err, "Failed to create new Deployment", "Deployment.Namespace", deployment.Namespace, "Deployment.Name", deployment.Name)
-			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-		}
-		// Deployment created successfully - return and requeue
-		logger.Info("Deployment created successfully", "Deployment.Namespace", deployment.Namespace, "Deployment.Name", deployment.Name)
-		r.setProgressingStatus(ctx, instance, origStatus, logger, "Schema Registry Deployment was created; waiting for the rollout to become ready")
-		// update the gauge before the early return so it is correct on
-		// the first reconcile instead of lagging one reconcile behind.
-		r.updateInstanceCountMetric(ctx)
-		return ctrl.Result{RequeueAfter: time.Second}, nil
-	} else if err != nil {
-		logger.Error(err, "Failed to get Deployment")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
-
-	// a same-name Deployment that is not controlled by this exact CR is
-	// a hard conflict. Never update it, roll it, or migrate its selector.
-	if _, err = r.ensureManagedBy(instance, found, "Deployment", ownershipPolicyRejectUnowned); err != nil {
-		logger.Error(err, "Refusing to modify a Deployment not owned by this StrimziSchemaRegistry")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
-
-	// Deployment exists — reconcile spec changes BEFORE the rotation
-	// handlers. The rotation handlers patch mounts and rollout annotations on
-	// the live Deployment; running them first would patch the STALE spec and
-	// roll pods with a broken intermediate state (e.g. a PKCS12 keystore
-	// mounted while SCHEMA_REGISTRY_SSL_KEYSTORE_LOCATION still points at the
-	// JKS file) followed by a second rollout once the spec change landed. With
-	// the spec reconciled first, a rotation rollout is applied on the next
-	// pass against the current spec — never before it.
-	updatedDep, specChanged, err := r.updateExistingDeployment(effectiveInstance, ctx, logger, found)
-	if err != nil {
-		logger.Error(err, "Failed to reconcile deployment spec changes")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
-	if specChanged {
-		err = r.Update(ctx, updatedDep)
-		if err != nil {
-			logger.Error(err, "Failed to update deployment after spec change")
-			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-		}
-		monitoring.StrimziSchemaRegistryDeploymentUpdateTotal.Inc()
-		logger.Info("Deployment updated after spec change", "Deployment.Name", instance.Name+deploySuffix, "Deployment.Namespace", instance.Namespace)
-		r.setProgressingStatus(ctx, instance, origStatus, logger, "Schema Registry spec changed; Deployment rollout is in progress")
-		// keep the gauge correct on the early-return path too.
-		r.updateInstanceCountMetric(ctx)
-		return ctrl.Result{RequeueAfter: time.Second}, nil
-	}
-
-	// Handle secret rotation if user or cluster CA secrets have changed.
-	result, err := r.handleSecretRotation(ctx, instance, logger, strimziClusterName)
-	if err != nil {
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
-	if result.RequeueAfter > 0 {
-		r.setProgressingStatus(ctx, instance, origStatus, logger, "Kafka credential or cluster CA rotation is rolling the Deployment")
-		return result, nil
-	}
-
-	// Renew the operator-managed REST API TLS certificate when it is close to
-	// expiry, so the Schema Registry never serves an expired certificate.
-	// tlsRecheck is the periodic requeue interval that keeps the expiry check
-	// running even when no watch event ever fires again.
-	result, tlsRecheck, err := r.handleTLSCertExpiry(ctx, instance, logger, strimziClusterName)
-	if err != nil {
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
-	if result.RequeueAfter > 0 {
-		r.setProgressingStatus(ctx, instance, origStatus, logger, "REST API TLS certificate renewal is rolling the Deployment")
-		return result, nil
-	}
-
-	// Roll the Deployment when the user-provided REST API TLS secret was
-	// rotated, so the Schema Registry JVM reloads the JKS keystore.
-	result, err = r.handleUserTLSSecretRotation(ctx, instance, logger)
-	if err != nil {
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
-	if result.RequeueAfter > 0 {
-		r.setProgressingStatus(ctx, instance, origStatus, logger, "User-provided TLS secret rotation is rolling the Deployment")
-		return result, nil
-	}
-	// The Deployment's effective desired replica count: Spec.Replicas when
-	// set (e.g. by a manual kubectl scale, which  preserves), else the
-	// operator default of 1. updatedDep equals found in the steady state and
-	// is the freshly re-created Deployment after a selector migration,
-	// whose empty status correctly reports NotReady until the rollout lands.
-	desiredReplicas := int32(1)
-	if updatedDep.Spec.Replicas != nil {
-		desiredReplicas = *updatedDep.Spec.Replicas
-	}
-	condition := readyCondition(desiredReplicas, updatedDep.Status.Replicas, updatedDep.Status.ReadyReplicas,
-		updatedDep.Status.UpdatedReplicas, instance.Generation, updatedDep.Generation, updatedDep.Status.ObservedGeneration)
-	meta.SetStatusCondition(&instance.Status.Conditions, condition)
-	servingNeedsRecheck := false
-	if condition.Status == metav1.ConditionTrue {
-		servingNeedsRecheck = r.reconcileFunctionalState(ctx, instance, logger)
-		if servingNeedsRecheck {
-			// The REST serving check is enabled and failed: Ready must not
-			// claim the registry can serve while Serving is False.
-			message := "Schema Registry Deployment is ready but the REST serving check failed"
-			if serving := meta.FindStatusCondition(instance.Status.Conditions, "Serving"); serving != nil && serving.Message != "" {
-				message = serving.Message
-			}
-			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-				Type:               "Ready",
-				Status:             metav1.ConditionFalse,
-				Reason:             "ServingNotReady",
-				Message:            message,
-				ObservedGeneration: instance.Generation,
-			})
-			instance.Status.Status = "NotReady"
-		} else {
-			instance.Status.Status = "Ok"
-		}
-	} else {
-		instance.Status.Status = "NotReady"
-		if r.SchemaRegistryClient != nil {
-			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-				Type:               "Serving",
-				Status:             metav1.ConditionFalse,
-				Reason:             "NotReady",
-				Message:            "Schema Registry Deployment is not ready; REST serving not checked",
-				ObservedGeneration: instance.Generation,
-			})
-		}
-	}
-	if err = r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
-		logger.Error(err, "Failed to update CR Status")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
+// convergeSupportingResources reconciles the Service, NetworkPolicy and
+// PodDisruptionBudget after the Deployment status has been updated.
+func (r *StrimziSchemaRegistryReconciler) convergeSupportingResources(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
+	logger logr.Logger,
+) (ctrl.Result, bool, error) {
+	var err error
 	// Creating service for deployment
 	foundSvc := &v1.Service{}
 	err = r.Get(ctx, types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}, foundSvc)
@@ -865,23 +732,27 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		svc, err := r.createService(instance, logger)
 		if err != nil {
 			logger.Error(err, "Failed to create service")
-			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return res, true, err
 		}
 		err = r.Create(ctx, svc)
 		if err != nil {
 			logger.Error(err, "Failed to create new Service", "Service.Namespace", svc.Namespace, "Service.Name", svc.Name)
-			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return res, true, err
 		}
 		// Service created successfully - return and requeue
 		logger.Info("Service created successfully", "Service.Name", svc.Name, "Service.Namespace", svc.Namespace)
 		// keep the gauge correct on the early-return path too.
 		r.updateInstanceCountMetric(ctx)
-		return ctrl.Result{RequeueAfter: time.Second}, nil
+		return ctrl.Result{RequeueAfter: time.Second}, true, nil
 	} else if err != nil {
 		logger.Error(err, "Failed to get Service")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return res, true, err
 	}
 
+	serviceBase := foundSvc.DeepCopy()
 	// a pre-existing Service named after the CR must not be silently
 	// taken over from another controller. A foreign-owned Service is a hard
 	// conflict; an unowned Service is the one managed kind the operator still
@@ -889,14 +760,16 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	serviceAdopted, err := r.ensureManagedBy(instance, foundSvc, "Service", ownershipPolicyAdoptUnowned)
 	if err != nil {
 		logger.Error(err, "Refusing to adopt or modify the Service")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return res, true, err
 	}
 
 	// Service exists — reconcile spec changes (e.g., SecureHTTP changed)
 	desiredSvc, err := r.createService(instance, logger)
 	if err != nil {
 		logger.Error(err, "Failed to create desired service spec")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return res, true, err
 	}
 
 	serviceChanged := serviceSpecDrifted(foundSvc, desiredSvc)
@@ -917,10 +790,13 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		// controllers (cloud LoadBalancer, ExternalDNS) survive the update;
 		// operator-managed keys are added or updated in place.
 		foundSvc.Annotations = mergeServiceAnnotations(foundSvc.Annotations, desiredSvc.Annotations)
-		err = r.Update(ctx, foundSvc)
+		// Merge patch from the pre-mutation snapshot so concurrent foreign
+		// annotation/label edits are not overwritten.
+		err = r.Patch(ctx, foundSvc, client.MergeFrom(serviceBase))
 		if err != nil {
 			logger.Error(err, "Failed to update service after spec change")
-			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return res, true, err
 		}
 		if serviceAdopted {
 			logger.Info("Service adopted and updated", "Service.Name", instance.Name, "Service.Namespace", instance.Namespace)
@@ -934,39 +810,238 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		}
 		// keep the gauge correct on the early-return path too.
 		r.updateInstanceCountMetric(ctx)
-		return ctrl.Result{RequeueAfter: time.Second}, nil
+		return ctrl.Result{RequeueAfter: time.Second}, true, nil
 	}
 
 	// Reconcile the optional NetworkPolicy for the Schema Registry pods.
 	if err = r.reconcileNetworkPolicy(ctx, instance, logger); err != nil {
 		logger.Error(err, "Failed to reconcile NetworkPolicy")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return res, true, err
 	}
 
 	// Reconcile the PodDisruptionBudget protecting the Schema Registry pod
 	// replicas during voluntary disruptions such as node drains.
 	if err = r.reconcilePodDisruptionBudget(ctx, instance, logger); err != nil {
 		logger.Error(err, "Failed to reconcile PodDisruptionBudget")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return res, true, err
 	}
 
-	r.updateInstanceCountMetric(ctx)
-	// When an operator-managed REST API TLS secret is in use, schedule a
-	// periodic recheck so handleTLSCertExpiry runs even if no watch event
-	// ever fires again; otherwise a certificate could expire silently. A
-	// failed REST serving check schedules its own shorter jittered requeue so
-	// Serving=False is re-checked even without an external event.
-	requeueAfter := time.Duration(0)
-	if servingNeedsRecheck {
-		requeueAfter = jitteredRecheckInterval(servingRecheckInterval)
+	return ctrl.Result{}, false, nil
+}
+
+// convergeWorkload creates or updates the Deployment, then runs the secret,
+// certificate and user-TLS rotation handlers in order. It returns the current
+// Deployment and periodic tlsRecheck interval on success, or done=true with
+// the resulting progress/requeue result when the workload changed or failed.
+func (r *StrimziSchemaRegistryReconciler) convergeWorkload(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	effectiveInstance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	strimziClusterName string,
+	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
+	logger logr.Logger,
+) (*apps.Deployment, time.Duration, ctrl.Result, bool, error) {
+	var err error
+	// Check if the Deployment already exists, if not create a new one
+	found := &apps.Deployment{}
+	err = r.Get(ctx, types.NamespacedName{Name: instance.Name + deploySuffix, Namespace: instance.Namespace}, found)
+	if err != nil && errors.IsNotFound(err) {
+		// Define a new Deployment
+		deployment, err := r.createDeployment(effectiveInstance, ctx, logger)
+		if err != nil {
+			logger.Error(err, "Failed to create deployment")
+			res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return nil, 0, res, true, err
+		}
+		err = r.Create(ctx, deployment)
+		if err != nil {
+			logger.Error(err, "Failed to create new Deployment", "Deployment.Namespace", deployment.Namespace, "Deployment.Name", deployment.Name)
+			res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return nil, 0, res, true, err
+		}
+		// Deployment created successfully - return and requeue
+		logger.Info("Deployment created successfully", "Deployment.Namespace", deployment.Namespace, "Deployment.Name", deployment.Name)
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "Schema Registry Deployment was created; waiting for the rollout to become ready")
+		// update the gauge before the early return so it is correct on
+		// the first reconcile instead of lagging one reconcile behind.
+		r.updateInstanceCountMetric(ctx)
+		return nil, 0, ctrl.Result{RequeueAfter: time.Second}, true, nil
+	} else if err != nil {
+		logger.Error(err, "Failed to get Deployment")
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, 0, res, true, err
 	}
-	if tlsRecheck > 0 && (requeueAfter == 0 || tlsRecheck < requeueAfter) {
-		requeueAfter = tlsRecheck
+
+	// a same-name Deployment that is not controlled by this exact CR is
+	// a hard conflict. Never update it, roll it, or migrate its selector.
+	if _, err = r.ensureManagedBy(instance, found, "Deployment", ownershipPolicyRejectUnowned); err != nil {
+		logger.Error(err, "Refusing to modify a Deployment not owned by this StrimziSchemaRegistry")
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, 0, res, true, err
 	}
-	if requeueAfter > 0 {
-		return ctrl.Result{RequeueAfter: requeueAfter}, nil
+
+	// Deployment exists — reconcile spec changes BEFORE the rotation
+	// handlers. The rotation handlers patch mounts and rollout annotations on
+	// the live Deployment; running them first would patch the STALE spec and
+	// roll pods with a broken intermediate state (e.g. a PKCS12 keystore
+	// mounted while SCHEMA_REGISTRY_SSL_KEYSTORE_LOCATION still points at the
+	// JKS file) followed by a second rollout once the spec change landed. With
+	// the spec reconciled first, a rotation rollout is applied on the next
+	// pass against the current spec — never before it.
+	deploymentBase := found.DeepCopy()
+	updatedDep, specChanged, err := r.updateExistingDeployment(effectiveInstance, ctx, logger, found)
+	if err != nil {
+		logger.Error(err, "Failed to reconcile deployment spec changes")
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, 0, res, true, err
 	}
-	return ctrl.Result{}, nil
+	if specChanged {
+		// Patch from the snapshot taken before updateExistingDeployment
+		// mutated found: a merge patch carries only the drifted fields and
+		// cannot overwrite concurrent edits from other controllers.
+		if err = r.Patch(ctx, updatedDep, client.MergeFrom(deploymentBase)); err != nil {
+			logger.Error(err, "Failed to update deployment after spec change")
+			res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return nil, 0, res, true, err
+		}
+		monitoring.StrimziSchemaRegistryDeploymentUpdateTotal.Inc()
+		logger.Info("Deployment updated after spec change", "Deployment.Name", instance.Name+deploySuffix, "Deployment.Namespace", instance.Namespace)
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "Schema Registry spec changed; Deployment rollout is in progress")
+		// keep the gauge correct on the early-return path too.
+		r.updateInstanceCountMetric(ctx)
+		return updatedDep, 0, ctrl.Result{RequeueAfter: time.Second}, true, nil
+	}
+
+	// Handle secret rotation if user or cluster CA secrets have changed.
+	result, err := r.handleSecretRotation(ctx, instance, logger, strimziClusterName)
+	if err != nil {
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, 0, res, true, err
+	}
+	if result.RequeueAfter > 0 {
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "Kafka credential or cluster CA rotation is rolling the Deployment")
+		return updatedDep, 0, result, true, nil
+	}
+
+	// Renew the operator-managed REST API TLS certificate when it is close to
+	// expiry, so the Schema Registry never serves an expired certificate.
+	// tlsRecheck is the periodic requeue interval that keeps the expiry check
+	// running even when no watch event ever fires again.
+	result, tlsRecheck, err := r.handleTLSCertExpiry(ctx, instance, logger, strimziClusterName)
+	if err != nil {
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, 0, res, true, err
+	}
+	if result.RequeueAfter > 0 {
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "REST API TLS certificate renewal is rolling the Deployment")
+		return updatedDep, tlsRecheck, result, true, nil
+	}
+
+	// Roll the Deployment when the user-provided REST API TLS secret was
+	// rotated, so the Schema Registry JVM reloads the JKS keystore.
+	result, err = r.handleUserTLSSecretRotation(ctx, instance, logger)
+	if err != nil {
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, 0, res, true, err
+	}
+	if result.RequeueAfter > 0 {
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "User-provided TLS secret rotation is rolling the Deployment")
+		return updatedDep, tlsRecheck, result, true, nil
+	}
+	return updatedDep, tlsRecheck, ctrl.Result{}, false, nil
+}
+
+// updateStatus computes the Ready and Serving conditions from the Deployment
+// status, runs the REST functional check when the Deployment is ready, and
+// writes the CR status with a merge patch. It returns whether a failed REST
+// serving check needs a jittered requeue.
+func (r *StrimziSchemaRegistryReconciler) updateStatus(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
+	logger logr.Logger,
+	updatedDep *apps.Deployment,
+) (bool, error) {
+	// The Deployment's effective desired replica count: Spec.Replicas when
+	// set (e.g. by a manual kubectl scale, which  preserves), else the
+	// operator default of 1. updatedDep equals found in the steady state and
+	// is the freshly re-created Deployment after a selector migration,
+	// whose empty status correctly reports NotReady until the rollout lands.
+	desiredReplicas := int32(1)
+	if updatedDep.Spec.Replicas != nil {
+		desiredReplicas = *updatedDep.Spec.Replicas
+	}
+	instance.Status.Replicas = desiredReplicas
+	instance.Status.ReadyReplicas = updatedDep.Status.ReadyReplicas
+	instance.Status.DeploymentStrategy = string(updatedDep.Spec.Strategy.Type)
+	instance.Status.DeploymentPaused = updatedDep.Spec.Paused
+	if updatedDep.Spec.RevisionHistoryLimit != nil {
+		limit := *updatedDep.Spec.RevisionHistoryLimit
+		instance.Status.RevisionHistoryLimit = &limit
+	} else {
+		instance.Status.RevisionHistoryLimit = nil
+	}
+	instance.Status.MinReadySeconds = updatedDep.Spec.MinReadySeconds
+
+	servingNeedsRecheck := false
+	if updatedDep.Spec.Paused {
+		revisionHistoryLimit := "default"
+		if updatedDep.Spec.RevisionHistoryLimit != nil {
+			revisionHistoryLimit = fmt.Sprintf("%d", *updatedDep.Spec.RevisionHistoryLimit)
+		}
+		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+			Type:   "Ready",
+			Status: metav1.ConditionFalse,
+			Reason: "DeploymentPaused",
+			Message: fmt.Sprintf("Schema Registry Deployment is manually paused; unpause it to resume rollouts (strategy=%s, revisionHistoryLimit=%s, minReadySeconds=%d)",
+				updatedDep.Spec.Strategy.Type, revisionHistoryLimit, updatedDep.Spec.MinReadySeconds),
+			ObservedGeneration: instance.Generation,
+		})
+		instance.Status.Status = "NotReady"
+	} else {
+		condition := readyCondition(desiredReplicas, updatedDep.Status.Replicas, updatedDep.Status.ReadyReplicas,
+			updatedDep.Status.UpdatedReplicas, instance.Generation, updatedDep.Generation, updatedDep.Status.ObservedGeneration)
+		meta.SetStatusCondition(&instance.Status.Conditions, condition)
+		if condition.Status == metav1.ConditionTrue {
+			servingNeedsRecheck = r.reconcileFunctionalState(ctx, instance, logger)
+			if servingNeedsRecheck {
+				// The REST serving check is enabled and failed: Ready must not
+				// claim the registry can serve while Serving is False.
+				message := "Schema Registry Deployment is ready but the REST serving check failed"
+				if serving := meta.FindStatusCondition(instance.Status.Conditions, "Serving"); serving != nil && serving.Message != "" {
+					message = serving.Message
+				}
+				meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+					Type:               "Ready",
+					Status:             metav1.ConditionFalse,
+					Reason:             "ServingNotReady",
+					Message:            message,
+					ObservedGeneration: instance.Generation,
+				})
+				instance.Status.Status = "NotReady"
+			} else {
+				instance.Status.Status = "Ok"
+			}
+		} else {
+			instance.Status.Status = "NotReady"
+			if r.SchemaRegistryClient != nil {
+				meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+					Type:               "Serving",
+					Status:             metav1.ConditionFalse,
+					Reason:             "NotReady",
+					Message:            "Schema Registry Deployment is not ready; REST serving not checked",
+					ObservedGeneration: instance.Generation,
+				})
+			}
+		}
+	}
+	if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
+		logger.Error(err, "Failed to update CR Status")
+		return servingNeedsRecheck, err
+	}
+	return servingNeedsRecheck, nil
 }
 
 // reconcileFailure routes a Reconcile error according to its class:
@@ -985,21 +1060,9 @@ func (r *StrimziSchemaRegistryReconciler) reconcileFailure(
 ) (ctrl.Result, error) {
 	if reason, ok := invalidSpecErrorDetails(err); ok {
 		logger.Info("Invalid StrimziSchemaRegistry spec; skipping reconciliation", "Reason", reason)
-		changed := meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "Ready",
-			Status:             metav1.ConditionFalse,
-			Reason:             reason,
-			Message:            err.Error(),
-			ObservedGeneration: instance.Generation,
-		})
-		instance.Status.Status = "InvalidSpec"
-		if writeErr := r.patchStatusIfChanged(ctx, instance, origStatus); writeErr != nil {
-			logger.Error(writeErr, "Failed to update CR status")
-			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+		if writeErr := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
+			reason, err.Error(), "Validate"); writeErr != nil {
 			return ctrl.Result{}, writeErr
-		}
-		if changed && r.Recorder != nil {
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, reason, "Validate", "%s", err.Error())
 		}
 		return ctrl.Result{}, nil
 	}
@@ -1023,21 +1086,13 @@ func (r *StrimziSchemaRegistryReconciler) setDependencyNotReadyStatus(
 	logger logr.Logger,
 	notReadyErr error,
 ) {
-	changed := meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+	_, _ = r.writeStatus(ctx, instance, origStatus, logger, "NotReady", []metav1.Condition{{
 		Type:               "Ready",
 		Status:             metav1.ConditionFalse,
 		Reason:             "DependencyNotReady",
 		Message:            notReadyErr.Error(),
 		ObservedGeneration: instance.Generation,
-	})
-	instance.Status.Status = "NotReady"
-	if writeErr := r.patchStatusIfChanged(ctx, instance, origStatus); writeErr != nil {
-		logger.Error(writeErr, "Failed to update CR status with the dependency-not-ready state")
-		return
-	}
-	if changed && r.Recorder != nil {
-		r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "DependencyNotReady", "Reconcile", "%s", notReadyErr.Error())
-	}
+	}}, warningEvent{reason: "DependencyNotReady", action: "Reconcile", message: notReadyErr.Error()})
 }
 
 // convergeCredentials runs the credential-rotation and REST TLS renewal
@@ -1095,35 +1150,15 @@ func (r *StrimziSchemaRegistryReconciler) setReconcileErrorStatus(
 	logger logr.Logger,
 	reconcileErr error,
 ) {
-	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+	// One event per distinct error state: writeStatus emits events only when
+	// the Ready condition changes, suppressing repeated backoff retries.
+	_, _ = r.writeStatus(ctx, instance, origStatus, logger, "ReconcileError", []metav1.Condition{{
 		Type:               "Ready",
 		Status:             metav1.ConditionFalse,
 		Reason:             "ReconcileError",
 		Message:            reconcileErr.Error(),
 		ObservedGeneration: instance.Generation,
-	})
-	instance.Status.Status = "ReconcileError"
-	if equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-		return
-	}
-	if r.Recorder != nil {
-		// One event per distinct error state: the status equality check above
-		// suppresses repeated backoff retries with the same message.
-		r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ReconcileError", "Reconcile", "%s", reconcileErr.Error())
-	}
-	updateErr := r.Status().Update(ctx, instance)
-	if errors.IsConflict(updateErr) {
-		// Do not retry the same stale object: refetch it once and apply the
-		// already-computed status on the fresh resourceVersion.
-		fresh := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
-		if err := r.Get(ctx, types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}, fresh); err == nil {
-			fresh.Status = instance.Status
-			updateErr = r.Status().Update(ctx, fresh)
-		}
-	}
-	if updateErr != nil {
-		logger.Error(updateErr, "Failed to update CR status with the reconcile error")
-	}
+	}}, warningEvent{reason: "ReconcileError", action: "Reconcile", message: reconcileErr.Error()})
 }
 
 // shouldRunOrphanedSecretGC reports whether the orphaned-secret hygiene pass
@@ -1152,44 +1187,122 @@ func (r *StrimziSchemaRegistryReconciler) setCertificateGatingStatus(ctx context
 	if ready {
 		conditionStatus = metav1.ConditionTrue
 	}
-	changed := meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+	conditions := []metav1.Condition{{
 		Type:               "CertificateReady",
 		Status:             conditionStatus,
 		Reason:             reason,
 		Message:            message,
 		ObservedGeneration: instance.Generation,
-	})
+	}}
+	status := ""
+	var warnings []warningEvent
 	if !ready {
-		changed = meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+		conditions = append(conditions, metav1.Condition{
 			Type:               "Ready",
 			Status:             metav1.ConditionFalse,
 			Reason:             reason,
 			Message:            message,
 			ObservedGeneration: instance.Generation,
-		}) || changed
-		instance.Status.Status = "NotReady"
+		})
+		status = "NotReady"
+		warnings = append(warnings, warningEvent{reason: reason, action: "Certificate", message: message})
 	}
-	if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
-		logger.Error(err, "Failed to update CR status with the cert-manager state")
-	}
-	if changed && !ready && r.Recorder != nil {
-		r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, reason, "Certificate", "%s", message)
-	}
+	_, _ = r.writeStatus(ctx, instance, origStatus, logger, status, conditions, warnings...)
 }
 
 // patchStatusIfChanged writes the status with a JSON merge patch when it
-// differs from the snapshot. Merge patches do not require the stale
-// resourceVersion and cannot clobber concurrently added condition types the
-// way a full Status().Update does.
+// differs from the snapshot. Every status write path in the reconciler uses
+// this helper: merge patches do not require the stale resourceVersion and
+// cannot clobber concurrently added condition types the way a full
+// Status().Update does.
 func (r *StrimziSchemaRegistryReconciler) patchStatusIfChanged(ctx context.Context,
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus) error {
+	// Every status write records the generation the operator just observed,
+	// even when the rest of the status is unchanged. Do this before the
+	// equality check so an observedGeneration-only advance is not skipped.
+	instance.Status.ObservedGeneration = instance.Generation
 	if equality.Semantic.DeepEqual(origStatus, &instance.Status) {
 		return nil
 	}
 	base := instance.DeepCopy()
 	base.Status = *origStatus.DeepCopy()
 	return r.Status().Patch(ctx, instance, client.MergeFrom(base))
+}
+
+// warningEvent is a Warning event emitted alongside a status transition.
+type warningEvent struct {
+	reason  string
+	action  string
+	message string
+}
+
+// writeStatus applies the given conditions and status value, persists the
+// status with a merge patch only when it changed, and emits the Warning events
+// when at least one condition changed. It collapses the repeated
+// "set condition, patch status, emit event" pattern across terminal and
+// in-progress status writes.
+func (r *StrimziSchemaRegistryReconciler) writeStatus(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
+	logger logr.Logger,
+	status string,
+	conditions []metav1.Condition,
+	warnings ...warningEvent,
+) (bool, error) {
+	changed := false
+	for i := range conditions {
+		condition := conditions[i]
+		if condition.ObservedGeneration == 0 {
+			condition.ObservedGeneration = instance.Generation
+		}
+		if meta.SetStatusCondition(&instance.Status.Conditions, condition) {
+			changed = true
+		}
+	}
+	if status != "" {
+		instance.Status.Status = status
+	}
+	if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
+		logger.Error(err, "Failed to update CR status")
+		return changed, err
+	}
+	if changed && r.Recorder != nil {
+		for _, warning := range warnings {
+			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning,
+				warning.reason, warning.action, "%s", warning.message)
+		}
+	}
+	return changed, nil
+}
+
+// failTerminalStatus records Ready=False with the given reason and the
+// terminal status value, emits the primary Warning event plus any extra events
+// when the condition changed, and increments the reconcile-error metric when
+// the status write itself fails.
+func (r *StrimziSchemaRegistryReconciler) failTerminalStatus(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
+	logger logr.Logger,
+	status, reason, message, action string,
+	extra ...warningEvent,
+) error {
+	warnings := make([]warningEvent, 0, len(extra)+1)
+	warnings = append(warnings, warningEvent{reason: reason, action: action, message: message})
+	warnings = append(warnings, extra...)
+	_, err := r.writeStatus(ctx, instance, origStatus, logger, status, []metav1.Condition{{
+		Type:               "Ready",
+		Status:             metav1.ConditionFalse,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: instance.Generation,
+	}}, warnings...)
+	if err != nil {
+		monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+	}
+	return err
 }
 
 // setProgressingStatus records Ready=False/Progressing on an early return that
@@ -1201,22 +1314,15 @@ func (r *StrimziSchemaRegistryReconciler) setProgressingStatus(ctx context.Conte
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
 	logger logr.Logger, message string) {
-	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+	// Status lag must not fail reconciliation: the rollout itself already
+	// succeeded and the next pass will retry the status write.
+	_, _ = r.writeStatus(ctx, instance, origStatus, logger, "NotReady", []metav1.Condition{{
 		Type:               "Ready",
 		Status:             metav1.ConditionFalse,
 		Reason:             "Progressing",
 		Message:            message,
 		ObservedGeneration: instance.Generation,
-	})
-	instance.Status.Status = "NotReady"
-	if equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-		return
-	}
-	if err := r.Status().Update(ctx, instance); err != nil {
-		// Status lag must not fail reconciliation: the rollout itself already
-		// succeeded and the next pass will retry the status write.
-		logger.Error(err, "Failed to update CR status to Progressing")
-	}
+	}})
 }
 
 // readyCondition builds the Ready status condition for the Schema Registry
@@ -1594,10 +1700,6 @@ func (r *StrimziSchemaRegistryReconciler) handleSASLSecretRotation(
 			logger.Error(err, "Failed to update deployment after KafkaUser secret changed")
 			return ctrl.Result{}, err
 		}
-		if err := r.Update(ctx, dep); err != nil {
-			logger.Error(err, "Failed to update deployment after KafkaUser secret changed")
-			return ctrl.Result{}, err
-		}
 		logger.Info("Deployment updated after KafkaUser secret changed", "Deployment.Name", instance.Name+deploySuffix, "Deployment.Namespace", instance.Namespace)
 		if r.Recorder != nil {
 			r.Recorder.Eventf(instance, nil, v1.EventTypeNormal, "SASLCredentialsRolled", "RollCredentials",
@@ -1685,11 +1787,15 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSASLUserSecret(
 	if _, err := r.ensureManagedBy(instance, dep, "Deployment", ownershipPolicyRejectUnowned); err != nil {
 		return nil, err
 	}
+	base := dep.DeepCopy()
 	if dep.Spec.Template.Annotations == nil {
 		dep.Spec.Template.Annotations = make(map[string]string)
 	}
 	dep.Spec.Template.Annotations[saslUserVersionKey] = userSecret.ResourceVersion
 	dep.Spec.Template.Annotations[saslUserContentHashKey] = secretDataHash(userSecret)
+	if err := r.Patch(ctx, dep, client.MergeFrom(base)); err != nil {
+		return nil, err
+	}
 	return dep, nil
 }
 
@@ -1733,11 +1839,12 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSecretVersion(
 	if current == secretVersion {
 		return false, nil
 	}
+	base := dep.DeepCopy()
 	if dep.Spec.Template.Annotations == nil {
 		dep.Spec.Template.Annotations = make(map[string]string)
 	}
 	dep.Spec.Template.Annotations[annotationKey] = secretVersion
-	if err := r.Update(ctx, dep); err != nil {
+	if err := r.Patch(ctx, dep, client.MergeFrom(base)); err != nil {
 		return false, err
 	}
 	logger.Info("Deployment rolled after "+reason,
@@ -1784,6 +1891,7 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSecretData(
 		// a steady-state reconcile stays a no-op.
 		return false, nil
 	}
+	base := dep.DeepCopy()
 	if dep.Spec.Template.Annotations == nil {
 		dep.Spec.Template.Annotations = make(map[string]string)
 	}
@@ -1791,13 +1899,63 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSecretData(
 		dep.Spec.Template.Annotations[contentHashKey] = contentHash
 	}
 	dep.Spec.Template.Annotations[versionKey] = secretVersion
-	if err := r.Update(ctx, dep); err != nil {
+	if err := r.Patch(ctx, dep, client.MergeFrom(base)); err != nil {
 		return false, err
 	}
 	logger.Info("Deployment rolled after "+reason,
 		"Deployment.Name", instance.Name+deploySuffix, "Deployment.Namespace", instance.Namespace,
 		"Annotation", versionKey, "Secret.Version", secretVersion, "ContentHash", contentHash)
 	return true, nil
+}
+
+// kafkaWatchPredicate filters Kafka CR updates down to the inputs the
+// reconciler actually consumes: the Kafka spec, status.listeners (bootstrap
+// addresses and certs) and Ready conditions. High-frequency status churn such
+// as cluster IDs, operator versions or unrelated conditions no longer fans
+// out a List per CR. Create/Delete/Generic events pass through.
+func kafkaWatchPredicate() predicate.Funcs {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return true },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+		GenericFunc: func(event.GenericEvent) bool { return true },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldKafka, oldOK := e.ObjectOld.(*kafka.Kafka)
+			newKafka, newOK := e.ObjectNew.(*kafka.Kafka)
+			if !oldOK || !newOK {
+				return true
+			}
+			if !equality.Semantic.DeepEqual(oldKafka.Spec, newKafka.Spec) {
+				return true
+			}
+			if !equality.Semantic.DeepEqual(kafkaStatusListeners(oldKafka), kafkaStatusListeners(newKafka)) {
+				return true
+			}
+			return !equality.Semantic.DeepEqual(kafkaReadyConditions(oldKafka), kafkaReadyConditions(newKafka))
+		},
+	}
+}
+
+// kafkaStatusListeners returns the Kafka status listeners, tolerating a nil
+// status (a freshly created CR Strimzi has not reconciled yet).
+func kafkaStatusListeners(k *kafka.Kafka) []kafka.ListenerStatus {
+	if k == nil || k.Status == nil {
+		return nil
+	}
+	return k.Status.Listeners
+}
+
+// kafkaReadyConditions returns only the Ready conditions of the Kafka status.
+func kafkaReadyConditions(k *kafka.Kafka) []kafka.Condition {
+	if k == nil || k.Status == nil {
+		return nil
+	}
+	var ready []kafka.Condition
+	for _, condition := range k.Status.Conditions {
+		if condition.Type == "Ready" {
+			ready = append(ready, condition)
+		}
+	}
+	return ready
 }
 
 // kafkaWatchMapper returns the function SetupWithManager installs for the
@@ -2040,6 +2198,43 @@ func (r *StrimziSchemaRegistryReconciler) mapSecretToRequests(ctx context.Contex
 	return requests
 }
 
+// secretEventRelevant is the cheap Secret pre-filter: before mapping a
+// cluster-wide Secret event to CR Lists, accept only secrets that can affect a
+// Schema Registry: Strimzi-labelled secrets (KafkaUser, cluster CA), cluster
+// CA name suffixes, PEM/JKS/PKCS12 TLS secrets, and KafkaUser credential
+// material. Unrelated Secrets in a busy cluster are dropped here.
+func secretEventRelevant(obj client.Object) bool {
+	if obj == nil {
+		return false
+	}
+	for key := range obj.GetLabels() {
+		if key == strimziClusterLabel || strings.HasPrefix(key, "strimzi.io/") {
+			return true
+		}
+	}
+	name := obj.GetName()
+	if strings.HasSuffix(name, clusterCASuffix) || strings.HasSuffix(name, clusterCAKeySuffix) {
+		return true
+	}
+	secret, ok := obj.(*v1.Secret)
+	if !ok {
+		return true
+	}
+	if secret.Type == v1.SecretTypeTLS {
+		return true
+	}
+	for _, key := range []string{
+		"tls.crt", "tls.key",
+		"tls-keystore.jks", "tls-keystore.p12",
+		"sasl.jaas.config", "user.crt", "user.key", "user.p12",
+	} {
+		if _, ok := secret.Data[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // secretWatchPredicate filters Secret events before they reach
 // mapSecretToRequests. Secrets the operator controls (the <name>-jks and
 // <name>-tls outputs and the derived <tlssecretname>-jks) are written by
@@ -2047,9 +2242,10 @@ func (r *StrimziSchemaRegistryReconciler) mapSecretToRequests(ctx context.Contex
 // suppressed so the operator's own writes cannot re-enqueue the CR and form
 // a reconcile loop. Their Delete events pass through so a manually deleted
 // output secret is observed and recreated — mapSecretToRequests resolves the
-// owning CR from the controller owner reference. Secrets the operator does
-// not control (user-provided TLS secrets, Strimzi CA/user secrets) keep
-// flowing for every event type.
+// owning CR from the controller owner reference. Uncontrolled secrets are
+// pre-filtered by secretEventRelevant so unrelated cluster-wide Secret churn
+// never reaches the mapper; Strimzi CA/user secrets and all valid user TLS
+// secret shapes keep flowing for every event type.
 func secretWatchPredicate() predicate.Funcs {
 	operatorControlled := func(obj client.Object) bool {
 		owner := metav1.GetControllerOf(obj)
@@ -2059,21 +2255,35 @@ func secretWatchPredicate() predicate.Funcs {
 	}
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool {
-			return !operatorControlled(e.Object)
+			if operatorControlled(e.Object) {
+				return false
+			}
+			return secretEventRelevant(e.Object)
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			// Uncontrolled (user/Strimzi) secrets always flow. For an
-			// operator-controlled secret, only a data change is interesting:
-			// this lets manual corruption enqueue reconciliation while
-			// metadata-only updates and the operator's own no-op writes do
-			// not form a reconcile loop. An ownership transition is also
-			// surfaced so a stripped owner reference is noticed.
-			if !operatorControlled(e.ObjectNew) {
+			oldControlled := operatorControlled(e.ObjectOld)
+			newControlled := operatorControlled(e.ObjectNew)
+			if oldControlled && !newControlled {
+				// Ownership was stripped: surface the transition so the
+				// mapper can re-evaluate the secret.
 				return true
 			}
-			if !operatorControlled(e.ObjectOld) {
+			if !newControlled {
+				if oldControlled {
+					return true
+				}
+				// Uncontrolled to uncontrolled: an unrelated Secret is
+				// rejected; a relevant secret passes. Comparing both sides
+				// lets a valid TLS secret whose data was corrupted flow so
+				// validation can report InvalidTLSSecret.
+				return secretEventRelevant(e.ObjectOld) || secretEventRelevant(e.ObjectNew)
+			}
+			if !oldControlled {
 				return true
 			}
+			// Operator-controlled on both sides: only a data change is
+			// interesting. Metadata-only updates and the operator's own
+			// no-op writes do not form a reconcile loop.
 			oldSecret, oldOK := e.ObjectOld.(*v1.Secret)
 			newSecret, newOK := e.ObjectNew.(*v1.Secret)
 			if !oldOK || !newOK {
@@ -2088,7 +2298,10 @@ func secretWatchPredicate() predicate.Funcs {
 			return true
 		},
 		GenericFunc: func(e event.GenericEvent) bool {
-			return !operatorControlled(e.Object)
+			if operatorControlled(e.Object) {
+				return false
+			}
+			return secretEventRelevant(e.Object)
 		},
 	}
 }
@@ -2133,6 +2346,7 @@ func (r *StrimziSchemaRegistryReconciler) SetupWithManager(mgr ctrl.Manager) err
 		Watches(
 			&kafka.Kafka{},
 			handler.EnqueueRequestsFromMapFunc(r.kafkaWatchMapper()),
+			builder.WithPredicates(kafkaWatchPredicate()),
 		).
 		Watches(
 			&kafka.KafkaUser{},
@@ -2552,6 +2766,7 @@ func (r *StrimziSchemaRegistryReconciler) handleUserTLSSecretRotation(
 	if upToDate && (currentMount == "" || currentMount == expectedMount) {
 		return ctrl.Result{}, nil
 	}
+	base := dep.DeepCopy()
 	// When the user secret shape changed (pre-built keystore ↔
 	// kubernetes.io/tls) the Deployment mounts the wrong secret; repoint the
 	// mounts and env refs at the expected one in the same update that rolls
@@ -2564,7 +2779,7 @@ func (r *StrimziSchemaRegistryReconciler) handleUserTLSSecretRotation(
 	}
 	dep.Spec.Template.Annotations[tlsVersionKey] = userSecret.ResourceVersion
 	dep.Spec.Template.Annotations[tlsContentHashKey] = contentHash
-	if err := r.Update(ctx, dep); err != nil {
+	if err := r.Patch(ctx, dep, client.MergeFrom(base)); err != nil {
 		logger.Error(err, "Failed to roll deployment after user TLS secret rotation")
 		return ctrl.Result{}, err
 	}

@@ -19,6 +19,18 @@ spec:
       jsonPath: .status.status
       name: Status
       type: string
+    - description: The Ready condition status
+      jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - description: Ready Schema Registry replicas
+      jsonPath: .status.readyReplicas
+      name: Replicas
+      type: integer
+    - description: Creation timestamp of the Schema Registry
+      jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1beta1
     schema:
       openAPIV3Schema:
@@ -4166,6 +4178,25 @@ spec:
                   - type
                   type: object
                 type: array
+              deploymentPaused:
+                type: boolean
+              deploymentStrategy:
+                type: string
+              minReadySeconds:
+                format: int32
+                type: integer
+              observedGeneration:
+                format: int64
+                type: integer
+              readyReplicas:
+                format: int32
+                type: integer
+              replicas:
+                format: int32
+                type: integer
+              revisionHistoryLimit:
+                format: int32
+                type: integer
               status:
                 enum:
                 - Ok

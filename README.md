@@ -556,7 +556,14 @@ spec:
 The operator reports the CR as `Ready=True` (`status.status: "Ok"`) only once the Schema Registry Deployment
 has converged on its desired replica count: exactly the desired number of replicas exist and all of them are
 ready. While the Deployment is starting, unavailable, or still converging (e.g. during a scale-down, while
-surplus replicas terminate), the CR shows `Ready=False` with reason `NotReady`.
+surplus replicas terminate), the CR shows `Ready=False` with reason `NotReady`. If the Deployment is manually
+paused, the CR reports `Ready=False` with reason `DeploymentPaused` and
+`status.deploymentPaused: true` instead of waiting silently.
+
+Status also records `status.observedGeneration`, the desired `status.replicas`, the observed
+`status.readyReplicas`, and the managed Deployment's `status.deploymentStrategy`,
+`status.revisionHistoryLimit` and `status.minReadySeconds`. `kubectl get strimzischemaregistries` prints
+`STATUS`, `READY` (the Ready condition status), `REPLICAS` (ready replicas) and `AGE` columns.
 
 `status.status` is one of:
 
@@ -701,7 +708,10 @@ therefore rejected by admission (and re-checked by the operator with
 InvalidSpec`, plus a Warning event): no Deployment is created. Set
 `replicas` to 1 or `securehttp` to `false` until a later release reintroduces
 HTTPS HA with forced-follower and failover coverage. The previous manual
-truststore/endpoint-identification workaround is no longer accepted.
+truststore/endpoint-identification workaround is no longer accepted. The
+proposed per-pod identity design (one single-replica Deployment, headless
+Service and certificate per ordinal) is documented in
+[docs/audit-remediation/https-multi-replica-design.md](docs/audit-remediation/https-multi-replica-design.md).
 
 ### Multiple CRs sharing one Kafka cluster
 

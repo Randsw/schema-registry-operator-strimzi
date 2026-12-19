@@ -131,12 +131,11 @@ vet: ## Run go vet against code.
 #     and is covered by cmd/main_test.go.
 #
 # The filtered project coverage is then gated by hack/coverage-gate.sh.
-# COVERAGE_THRESHOLD is the Phase 3 target: raised from 84.0 after the T-3,
-# T-6, T-7 and T-10 additions landed. It leaves ~0.5 points of headroom below
-# the measured post-Phase-3 filtered coverage (85.5%). Coverage variance on a
-# green suite is negligible, so that margin fails genuine regressions without
-# making CI flaky. Override deliberately, e.g.
-# `make test COVERAGE_THRESHOLD=84.0`.
+# COVERAGE_THRESHOLD stays at the 85% gate floor; measured filtered coverage
+# is 86.4% after the Phase 5 refactors, leaving headroom for coverage variance
+# while failing genuine regressions. Per-package floors and the per-function
+# Reconcile floor below guard the largest or most critical code independently.
+# Override deliberately, e.g. `make test COVERAGE_THRESHOLD=84.0`.
 COVERAGE_THRESHOLD ?= 85.0
 
 # Per-package floors guard the two largest hand-written packages independently
@@ -144,6 +143,13 @@ COVERAGE_THRESHOLD ?= 85.0
 # the reconciliation core or the certificate pipeline.
 CONTROLLER_COVERAGE_THRESHOLD ?= 85.0
 CERTPROCESSOR_COVERAGE_THRESHOLD ?= 82.0
+
+# Per-function floor for the entry-point Reconcile function (currently ~88.5%)
+# so moving logic into stages cannot silently leave the coordinator untested.
+RECONCILE_FUNCTION_COVERAGE_THRESHOLD ?= 85.0
+
+# Mutation efficacy floor for the nightly gremlins run.
+MUTATION_EFFICACY_THRESHOLD ?= 70
 
 .PHONY: coverage-gate
 coverage-gate: ## Check filtered cover.out against COVERAGE_THRESHOLD (default 85.0%).
@@ -156,6 +162,7 @@ test: manifests generate fmt vet envtest ## Run tests and enforce the filtered c
 	./hack/coverage-gate.sh cover.out $(COVERAGE_THRESHOLD)
 	./hack/coverage-gate.sh --package internal/controller cover.out $(CONTROLLER_COVERAGE_THRESHOLD)
 	./hack/coverage-gate.sh --package certProcessor cover.out $(CERTPROCESSOR_COVERAGE_THRESHOLD)
+	./hack/function-coverage-gate.sh Reconcile cover.out $(RECONCILE_FUNCTION_COVERAGE_THRESHOLD)
 
 # Fail when generated manifests/code differ from a clean checkout. CI runs
 # this before testing so a stale CRD/deepcopy copy can never pass silently.
@@ -187,7 +194,7 @@ test-stress: envtest ginkgo ## Repeat the controller suite to expose ordering/ra
 .PHONY: test-mutation
 test-mutation: envtest gremlins ## Run gremlins mutation testing on internal/controller.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
-		$(GREMLINS) unleash --workers 4 --timeout-coefficient 10 ./internal/controller
+		$(GREMLINS) unleash --workers 4 --timeout-coefficient 10 --threshold-efficacy $(MUTATION_EFFICACY_THRESHOLD) ./internal/controller
 
 # Run the envtest controller suite verbosely (the integration tests against
 # a local Kubernetes API server; NOT the kind-cluster e2e tests, which are

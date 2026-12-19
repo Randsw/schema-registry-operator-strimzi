@@ -456,7 +456,7 @@ func TestRollDeploymentForSASLUserSecretGetError(t *testing.T) {
 	})
 }
 
-// TestHandleSASLSecretRotationRollUpdateError covers the Update failure after
+// TestHandleSASLSecretRotationRollUpdateError covers the patch failure after
 // a KafkaUser SCRAM secret change: the rotation must be reported as an error
 // so the reconcile retries, and the recorded saslUserVersion annotation must
 // stay on its previous value (only a successful write moves it).
@@ -479,11 +479,11 @@ func TestHandleSASLSecretRotationRollUpdateError(t *testing.T) {
 		WithObjects(inst, userSecret,
 			ownForTest(inst, newAnnotationRolloutDeployment(depName.Name, depName.Namespace, map[string]string{saslUserVersionKey: "1999"}))).
 		WithInterceptorFuncs(interceptor.Funcs{
-			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 				if _, ok := obj.(*apps.Deployment); ok {
 					return injected
 				}
-				return c.Update(ctx, obj, opts...)
+				return c.Patch(ctx, obj, patch, opts...)
 			},
 		}).
 		Build()
@@ -491,12 +491,12 @@ func TestHandleSASLSecretRotationRollUpdateError(t *testing.T) {
 
 	result, err := r.handleSASLSecretRotation(context.Background(), inst, logr.Logger{}, cluster, auth)
 	if !errors.Is(err, injected) {
-		t.Fatalf("expected the Deployment Update failure to be returned, got %v", err)
+		t.Fatalf("expected the Deployment patch failure to be returned, got %v", err)
 	}
 	if result.RequeueAfter != 0 {
 		t.Errorf("expected no requeue on the error path, got %v", result.RequeueAfter)
 	}
 	if got := deploymentAnnotation(t, c, depName, saslUserVersionKey); got != "1999" {
-		t.Errorf("expected the annotation to stay %q after the failed update, got %q", "1999", got)
+		t.Errorf("expected the annotation to stay %q after the failed patch, got %q", "1999", got)
 	}
 }

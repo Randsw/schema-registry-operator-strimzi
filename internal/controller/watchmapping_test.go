@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
@@ -269,4 +270,74 @@ func TestMapKafkaTopicToRequests(t *testing.T) {
 			t.Errorf("expected no requests, got %v", got)
 		}
 	})
+}
+
+// TestKafkaWatchPredicate covers the Kafka watch predicate: updates flow only
+// when the spec, status.listeners or Ready conditions changed; unrelated
+// high-frequency status churn is ignored without breaking Create/Delete.
+func TestKafkaWatchPredicate(t *testing.T) {
+	p := kafkaWatchPredicate()
+	newKafka := func() *kafka.Kafka {
+		return &kafka.Kafka{
+			ObjectMeta: metav1.ObjectMeta{Name: "kafka", Namespace: "default"},
+			Spec:       &kafka.KafkaSpec{Kafka: &kafka.KafkaClusterSpec{Version: "4.3.2"}},
+			Status: &kafka.KafkaStatus{
+				ClusterId: "cluster-1",
+				Listeners: []kafka.ListenerStatus{{
+					Name:             "plain",
+					BootstrapServers: "kafka-bootstrap:9092",
+				}},
+				Conditions: []kafka.Condition{
+					{Type: "Ready", Status: "True", Reason: "Ready"},
+					{Type: "Warning", Status: "False", Reason: "Other"},
+				},
+			},
+		}
+	}
+
+	oldObj := newKafka()
+	if !p.Create(event.CreateEvent{Object: oldObj}) {
+		t.Error("expected Create events to pass")
+	}
+	if !p.Delete(event.DeleteEvent{Object: oldObj}) {
+		t.Error("expected Delete events to pass")
+	}
+	if !p.Generic(event.GenericEvent{Object: oldObj}) {
+		t.Error("expected Generic events to pass")
+	}
+	if p.Update(event.UpdateEvent{ObjectOld: oldObj, ObjectNew: newKafka()}) {
+		t.Error("expected an identical Kafka update to be filtered")
+	}
+
+	specChanged := newKafka()
+	specChanged.Spec.Kafka.Version = "4.4.0"
+	if !p.Update(event.UpdateEvent{ObjectOld: oldObj, ObjectNew: specChanged}) {
+		t.Error("expected a spec change to pass")
+	}
+
+	listenerChanged := newKafka()
+	listenerChanged.Status.Listeners[0].BootstrapServers = "kafka-bootstrap:9192"
+	if !p.Update(event.UpdateEvent{ObjectOld: oldObj, ObjectNew: listenerChanged}) {
+		t.Error("expected a status.listeners change to pass")
+	}
+
+	readyChanged := newKafka()
+	readyChanged.Status.Conditions[0].Status = "False"
+	if !p.Update(event.UpdateEvent{ObjectOld: oldObj, ObjectNew: readyChanged}) {
+		t.Error("expected a Ready condition change to pass")
+	}
+
+	unrelatedStatus := newKafka()
+	unrelatedStatus.Status.ClusterId = "cluster-2"
+	unrelatedStatus.Status.KafkaVersion = "4.3.2"
+	unrelatedStatus.Status.Conditions[1].Message = "unrelated condition churn"
+	if p.Update(event.UpdateEvent{ObjectOld: oldObj, ObjectNew: unrelatedStatus}) {
+		t.Error("expected unrelated Kafka status churn to be filtered")
+	}
+
+	nilStatus := newKafka()
+	nilStatus.Status = nil
+	if !p.Update(event.UpdateEvent{ObjectOld: nilStatus, ObjectNew: oldObj}) {
+		t.Error("expected status.listeners appearing from a nil status to pass")
+	}
 }

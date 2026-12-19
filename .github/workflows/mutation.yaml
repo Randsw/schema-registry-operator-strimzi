@@ -1,9 +1,10 @@
 name: Mutation Tests
-# Nightly mutation testing on the reconciliation core (audit Phase 3 P3.4).
+# Nightly mutation testing on the reconciliation core.
 # Line coverage can hide weak assertions; gremlins mutates the code and fails
-# when too few mutants are killed. The job is intentionally outside the PR
-# gate: a full run executes the envtest-backed controller suite once per
-# mutant and takes far longer than a pull-request check should.
+# when efficacy drops below the mutation threshold in the Makefile. The job is
+# intentionally outside the PR gate: a full run executes the envtest-backed
+# controller suite once per mutant and takes far longer than a pull-request
+# check should.
 on:
   schedule:
     - cron: '17 3 * * *'

@@ -166,6 +166,7 @@ cluster_roles:
         - delete
         - get
         - list
+        - patch
         - update
         - watch
       - apiGroups:
@@ -239,12 +240,23 @@ cluster_roles:
         - ""
         resources:
         - secrets
+        verbs:
+        - create
+        - delete
+        - get
+        - list
+        - update
+        - watch
+      - apiGroups:
+        - ""
+        resources:
         - services
         verbs:
         - create
         - delete
         - get
         - list
+        - patch
         - update
         - watch
   - enabled: true

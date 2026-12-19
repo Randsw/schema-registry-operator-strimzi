@@ -38,10 +38,10 @@ import (
 	"github.com/randsw/schema-registry-operator-strimzi/internal/testutil"
 )
 
-// conflictInjectingClient fails the first `remaining` Deployment Update calls
+// conflictInjectingClient fails the first `remaining` Deployment Patch calls
 // with a synthetic 409 Conflict, exactly how the API server reports a stale
-// resourceVersion. Every other call (including Status().Update and the
-// actual Deployment writes once the budget is spent) is delegated unchanged.
+// resourceVersion. Every other call (including status writes and the actual
+// Deployment writes once the budget is spent) is delegated unchanged.
 type conflictInjectingClient struct {
 	client.Client
 
@@ -50,7 +50,7 @@ type conflictInjectingClient struct {
 	attempts  int
 }
 
-func (c *conflictInjectingClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+func (c *conflictInjectingClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 	if _, ok := obj.(*appsv1.Deployment); ok {
 		c.mu.Lock()
 		if c.remaining > 0 {
@@ -65,7 +65,7 @@ func (c *conflictInjectingClient) Update(ctx context.Context, obj client.Object,
 		}
 		c.mu.Unlock()
 	}
-	return c.Client.Update(ctx, obj, opts...)
+	return c.Client.Patch(ctx, obj, patch, opts...)
 }
 
 func (c *conflictInjectingClient) attemptsSoFar() int {
@@ -74,7 +74,7 @@ func (c *conflictInjectingClient) attemptsSoFar() int {
 	return c.attempts
 }
 
-// a 409 Conflict injected on the Deployment Update in the middle of a
+// a 409 Conflict injected on the Deployment patch in the middle of a
 // reconcile must surface as a returned error (so the workqueue retries), leave
 // the live Deployment untouched, and be resolved by the next reconcile with
 // the rollout markers intact — not rolled a second time. The existing suite
@@ -191,7 +191,7 @@ var _ = Describe("Mid-reconcile conflict retry (T-3)", func() {
 		current.Spec.CompatibilityLevel = "full"
 		Expect(k8sClient.Update(ctx, current)).To(Succeed())
 
-		By("Injecting a 409 Conflict on the mid-reconcile Deployment update")
+		By("Injecting a 409 Conflict on the mid-reconcile Deployment patch")
 		conflicting := &conflictInjectingClient{Client: k8sClient, remaining: 1}
 		conflictReconciler := &StrimziSchemaRegistryReconciler{Client: conflicting, Scheme: k8sClient.Scheme()}
 
