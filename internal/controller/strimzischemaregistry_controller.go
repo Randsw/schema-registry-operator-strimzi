@@ -454,21 +454,9 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 			continue
 		}
 		logger.Info("Invalid StrimziSchemaRegistry spec; skipping reconciliation", "Reason", validation.reason)
-		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "Ready",
-			Status:             metav1.ConditionFalse,
-			Reason:             validation.reason,
-			Message:            validation.message,
-			ObservedGeneration: instance.Generation,
-		})
-		instance.Status.Status = "InvalidSpec"
-		if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
-			logger.Error(err, "Failed to update CR status")
-			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
+			validation.reason, validation.message, "Validate"); err != nil {
 			return ctrl.Result{}, err
-		}
-		if r.Recorder != nil {
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, validation.reason, "Validate", "%s", validation.message)
 		}
 		return r.convergeCredentials(ctx, instance, origStatus, logger)
 	}
@@ -476,29 +464,16 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	// Validate that ClientAuth is only enabled when SecureHTTP is enabled.
 	if msg := clientAuthValidationError(instance); msg != "" {
 		logger.Info("Invalid ClientAuth configuration; skipping reconciliation")
-		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "Ready",
-			Status:             metav1.ConditionFalse,
-			Reason:             "ClientAuthRequiresSecureHTTP",
-			Message:            msg,
-			ObservedGeneration: instance.Generation,
-		})
-		instance.Status.Status = "InvalidSpec"
-		if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
-			logger.Error(err, "Failed to update CR status")
-			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
+			"ClientAuthRequiresSecureHTTP",
+			"spec.clientauth is set but spec.securehttp is false; mutual TLS on the REST API will not be enabled",
+			"Validate",
+			warningEvent{
+				reason:  "ReconciliationSkipped",
+				action:  "Validate",
+				message: "reconciliation is skipped until the invalid spec.clientauth/spec.securehttp combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled",
+			}); err != nil {
 			return ctrl.Result{}, err
-		}
-		if r.Recorder != nil {
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ClientAuthRequiresSecureHTTP", "Validate",
-				"spec.clientauth is set but spec.securehttp is false; mutual TLS on the REST API will not be enabled")
-			// reconciliation is skipped entirely for this invalid
-			// combination, so a previously created Deployment keeps serving
-			// with its current configuration and is no longer reconciled.
-			// Say so explicitly — the validation event above alone read like
-			// a mere mTLS downgrade.
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ReconciliationSkipped", "Validate",
-				"reconciliation is skipped until the invalid spec.clientauth/spec.securehttp combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled")
 		}
 		return r.convergeCredentials(ctx, instance, origStatus, logger)
 	}
@@ -509,23 +484,14 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	// certificate covers DNS names only, not the per-pod addresses).
 	if msg := httpsMultiReplicaValidationError(instance); msg != "" {
 		logger.Info("Invalid multi-replica HTTPS configuration; skipping reconciliation")
-		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "Ready",
-			Status:             metav1.ConditionFalse,
-			Reason:             "ReplicasRequireUserTLSSecret",
-			Message:            msg,
-			ObservedGeneration: instance.Generation,
-		})
-		instance.Status.Status = "InvalidSpec"
-		if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
-			logger.Error(err, "Failed to update CR status")
-			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
+			"ReplicasRequireUserTLSSecret", msg, "Validate",
+			warningEvent{
+				reason:  "ReconciliationSkipped",
+				action:  "Validate",
+				message: "reconciliation is skipped until the unsupported spec.replicas/spec.securehttp/spec.tlssecretname combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled",
+			}); err != nil {
 			return ctrl.Result{}, err
-		}
-		if r.Recorder != nil {
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ReplicasRequireUserTLSSecret", "Validate", "%s", msg)
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ReconciliationSkipped", "Validate",
-				"reconciliation is skipped until the unsupported spec.replicas/spec.securehttp/spec.tlssecretname combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled")
 		}
 		return r.convergeCredentials(ctx, instance, origStatus, logger)
 	}
@@ -537,23 +503,14 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	// invalid-spec handling, so an existing Deployment keeps serving.
 	if msg := serviceValidationError(instance); msg != "" {
 		logger.Info("Invalid Service nodePort configuration; skipping reconciliation")
-		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "Ready",
-			Status:             metav1.ConditionFalse,
-			Reason:             "NodePortRequiresNonClusterIP",
-			Message:            msg,
-			ObservedGeneration: instance.Generation,
-		})
-		instance.Status.Status = "InvalidSpec"
-		if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
-			logger.Error(err, "Failed to update CR status")
-			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
+			"NodePortRequiresNonClusterIP", msg, "Validate",
+			warningEvent{
+				reason:  "ReconciliationSkipped",
+				action:  "Validate",
+				message: "reconciliation is skipped until the invalid spec.service.nodeport/spec.service.type combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled",
+			}); err != nil {
 			return ctrl.Result{}, err
-		}
-		if r.Recorder != nil {
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "NodePortRequiresNonClusterIP", "Validate", "%s", msg)
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ReconciliationSkipped", "Validate",
-				"reconciliation is skipped until the invalid spec.service.nodeport/spec.service.type combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled")
 		}
 		return r.convergeCredentials(ctx, instance, origStatus, logger)
 	}
@@ -614,21 +571,9 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		}
 		if msg := validateUserTLSSecret(instance, userTLSSecretObj); msg != "" {
 			logger.Info("Invalid user-provided TLS secret; skipping reconciliation", "Secret.Name", instance.Spec.TLSSecretName, "Reason", msg)
-			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-				Type:               "Ready",
-				Status:             metav1.ConditionFalse,
-				Reason:             "InvalidTLSSecret",
-				Message:            msg,
-				ObservedGeneration: instance.Generation,
-			})
-			instance.Status.Status = "InvalidTLSSecret"
-			if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
-				logger.Error(err, "Failed to update CR status")
-				monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+			if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidTLSSecret",
+				"InvalidTLSSecret", msg, "Validate"); err != nil {
 				return ctrl.Result{}, err
-			}
-			if r.Recorder != nil {
-				r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "InvalidTLSSecret", "Validate", "%s", msg)
 			}
 			// The Secret watch re-enqueues reconciliation when the user fixes
 			// the secret, so no self-requeue is needed. The former fixed 60s
@@ -665,20 +610,9 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	if err = r.validateManagedStorageTopic(ctx, instance); err != nil {
 		if isStorageTopicConfigError(err) {
 			logger.Info("Invalid storage topic configuration; skipping reconciliation", "Reason", err)
-			changed := meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-				Type:               "Ready",
-				Status:             metav1.ConditionFalse,
-				Reason:             "InvalidStorageTopic",
-				Message:            err.Error(),
-				ObservedGeneration: instance.Generation,
-			})
-			instance.Status.Status = "InvalidStorageTopic"
-			if statusErr := r.patchStatusIfChanged(ctx, instance, origStatus); statusErr != nil {
-				logger.Error(statusErr, "Failed to update CR status")
+			if statusErr := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidStorageTopic",
+				"InvalidStorageTopic", err.Error(), "Validate"); statusErr != nil {
 				return ctrl.Result{}, statusErr
-			}
-			if changed && r.Recorder != nil {
-				r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "InvalidStorageTopic", "Validate", "%s", err.Error())
 			}
 			return r.convergeCredentials(ctx, instance, origStatus, logger)
 		}
@@ -979,21 +913,9 @@ func (r *StrimziSchemaRegistryReconciler) reconcileFailure(
 ) (ctrl.Result, error) {
 	if reason, ok := invalidSpecErrorDetails(err); ok {
 		logger.Info("Invalid StrimziSchemaRegistry spec; skipping reconciliation", "Reason", reason)
-		changed := meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "Ready",
-			Status:             metav1.ConditionFalse,
-			Reason:             reason,
-			Message:            err.Error(),
-			ObservedGeneration: instance.Generation,
-		})
-		instance.Status.Status = "InvalidSpec"
-		if writeErr := r.patchStatusIfChanged(ctx, instance, origStatus); writeErr != nil {
-			logger.Error(writeErr, "Failed to update CR status")
-			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+		if writeErr := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
+			reason, err.Error(), "Validate"); writeErr != nil {
 			return ctrl.Result{}, writeErr
-		}
-		if changed && r.Recorder != nil {
-			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, reason, "Validate", "%s", err.Error())
 		}
 		return ctrl.Result{}, nil
 	}
@@ -1017,21 +939,13 @@ func (r *StrimziSchemaRegistryReconciler) setDependencyNotReadyStatus(
 	logger logr.Logger,
 	notReadyErr error,
 ) {
-	changed := meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+	_, _ = r.writeStatus(ctx, instance, origStatus, logger, "NotReady", []metav1.Condition{{
 		Type:               "Ready",
 		Status:             metav1.ConditionFalse,
 		Reason:             "DependencyNotReady",
 		Message:            notReadyErr.Error(),
 		ObservedGeneration: instance.Generation,
-	})
-	instance.Status.Status = "NotReady"
-	if writeErr := r.patchStatusIfChanged(ctx, instance, origStatus); writeErr != nil {
-		logger.Error(writeErr, "Failed to update CR status with the dependency-not-ready state")
-		return
-	}
-	if changed && r.Recorder != nil {
-		r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "DependencyNotReady", "Reconcile", "%s", notReadyErr.Error())
-	}
+	}}, warningEvent{reason: "DependencyNotReady", action: "Reconcile", message: notReadyErr.Error()})
 }
 
 // convergeCredentials runs the credential-rotation and REST TLS renewal
@@ -1089,25 +1003,15 @@ func (r *StrimziSchemaRegistryReconciler) setReconcileErrorStatus(
 	logger logr.Logger,
 	reconcileErr error,
 ) {
-	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+	// One event per distinct error state: writeStatus emits events only when
+	// the Ready condition changes, suppressing repeated backoff retries.
+	_, _ = r.writeStatus(ctx, instance, origStatus, logger, "ReconcileError", []metav1.Condition{{
 		Type:               "Ready",
 		Status:             metav1.ConditionFalse,
 		Reason:             "ReconcileError",
 		Message:            reconcileErr.Error(),
 		ObservedGeneration: instance.Generation,
-	})
-	instance.Status.Status = "ReconcileError"
-	if equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-		return
-	}
-	if r.Recorder != nil {
-		// One event per distinct error state: the status equality check above
-		// suppresses repeated backoff retries with the same message.
-		r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ReconcileError", "Reconcile", "%s", reconcileErr.Error())
-	}
-	if updateErr := r.patchStatusIfChanged(ctx, instance, origStatus); updateErr != nil {
-		logger.Error(updateErr, "Failed to update CR status with the reconcile error")
-	}
+	}}, warningEvent{reason: "ReconcileError", action: "Reconcile", message: reconcileErr.Error()})
 }
 
 // shouldRunOrphanedSecretGC reports whether the orphaned-secret hygiene pass
@@ -1136,29 +1040,27 @@ func (r *StrimziSchemaRegistryReconciler) setCertificateGatingStatus(ctx context
 	if ready {
 		conditionStatus = metav1.ConditionTrue
 	}
-	changed := meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+	conditions := []metav1.Condition{{
 		Type:               "CertificateReady",
 		Status:             conditionStatus,
 		Reason:             reason,
 		Message:            message,
 		ObservedGeneration: instance.Generation,
-	})
+	}}
+	status := ""
+	var warnings []warningEvent
 	if !ready {
-		changed = meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+		conditions = append(conditions, metav1.Condition{
 			Type:               "Ready",
 			Status:             metav1.ConditionFalse,
 			Reason:             reason,
 			Message:            message,
 			ObservedGeneration: instance.Generation,
-		}) || changed
-		instance.Status.Status = "NotReady"
+		})
+		status = "NotReady"
+		warnings = append(warnings, warningEvent{reason: reason, action: "Certificate", message: message})
 	}
-	if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
-		logger.Error(err, "Failed to update CR status with the cert-manager state")
-	}
-	if changed && !ready && r.Recorder != nil {
-		r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, reason, "Certificate", "%s", message)
-	}
+	_, _ = r.writeStatus(ctx, instance, origStatus, logger, status, conditions, warnings...)
 }
 
 // patchStatusIfChanged writes the status with a JSON merge patch when it
@@ -1177,6 +1079,81 @@ func (r *StrimziSchemaRegistryReconciler) patchStatusIfChanged(ctx context.Conte
 	return r.Status().Patch(ctx, instance, client.MergeFrom(base))
 }
 
+// warningEvent is a Warning event emitted alongside a status transition.
+type warningEvent struct {
+	reason  string
+	action  string
+	message string
+}
+
+// writeStatus applies the given conditions and status value, persists the
+// status with a merge patch only when it changed, and emits the Warning events
+// when at least one condition changed. It collapses the repeated
+// "set condition, patch status, emit event" pattern across terminal and
+// in-progress status writes.
+func (r *StrimziSchemaRegistryReconciler) writeStatus(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
+	logger logr.Logger,
+	status string,
+	conditions []metav1.Condition,
+	warnings ...warningEvent,
+) (bool, error) {
+	changed := false
+	for i := range conditions {
+		condition := conditions[i]
+		if condition.ObservedGeneration == 0 {
+			condition.ObservedGeneration = instance.Generation
+		}
+		if meta.SetStatusCondition(&instance.Status.Conditions, condition) {
+			changed = true
+		}
+	}
+	if status != "" {
+		instance.Status.Status = status
+	}
+	if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
+		logger.Error(err, "Failed to update CR status")
+		return changed, err
+	}
+	if changed && r.Recorder != nil {
+		for _, warning := range warnings {
+			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning,
+				warning.reason, warning.action, "%s", warning.message)
+		}
+	}
+	return changed, nil
+}
+
+// failTerminalStatus records Ready=False with the given reason and the
+// terminal status value, emits the primary Warning event plus any extra events
+// when the condition changed, and increments the reconcile-error metric when
+// the status write itself fails.
+func (r *StrimziSchemaRegistryReconciler) failTerminalStatus(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
+	logger logr.Logger,
+	status, reason, message, action string,
+	extra ...warningEvent,
+) error {
+	warnings := make([]warningEvent, 0, len(extra)+1)
+	warnings = append(warnings, warningEvent{reason: reason, action: action, message: message})
+	warnings = append(warnings, extra...)
+	_, err := r.writeStatus(ctx, instance, origStatus, logger, status, []metav1.Condition{{
+		Type:               "Ready",
+		Status:             metav1.ConditionFalse,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: instance.Generation,
+	}}, warnings...)
+	if err != nil {
+		monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+	}
+	return err
+}
+
 // setProgressingStatus records Ready=False/Progressing on an early return that
 // starts or continues a Deployment rollout (spec change, secret rotation, TLS
 // renewal). Without it the CR keeps reporting the previous Ready condition
@@ -1186,19 +1163,15 @@ func (r *StrimziSchemaRegistryReconciler) setProgressingStatus(ctx context.Conte
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
 	logger logr.Logger, message string) {
-	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+	// Status lag must not fail reconciliation: the rollout itself already
+	// succeeded and the next pass will retry the status write.
+	_, _ = r.writeStatus(ctx, instance, origStatus, logger, "NotReady", []metav1.Condition{{
 		Type:               "Ready",
 		Status:             metav1.ConditionFalse,
 		Reason:             "Progressing",
 		Message:            message,
 		ObservedGeneration: instance.Generation,
-	})
-	instance.Status.Status = "NotReady"
-	if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
-		// Status lag must not fail reconciliation: the rollout itself already
-		// succeeded and the next pass will retry the status write.
-		logger.Error(err, "Failed to update CR status to Progressing")
-	}
+	}})
 }
 
 // readyCondition builds the Ready status condition for the Schema Registry
