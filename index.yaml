@@ -2,6 +2,20 @@ apiVersion: v1
 entries:
   ssr-operator:
   - apiVersion: v2
+    appVersion: 1.24.0
+    created: "2026-12-19T14:54:34.796562952Z"
+    description: Deploy confluent schema registry for use with Strimzi Kafka Cluster
+    digest: c7f3f429f8bee415db7d3399b5addf6517684af00853113c56fbc7794fa5fd15
+    maintainers:
+    - email: randsw06@gmail.com
+      name: Randsw
+      url: https://github.com/Randsw
+    name: ssr-operator
+    type: application
+    urls:
+    - https://github.com/Randsw/schema-registry-operator-strimzi/releases/download/ssr-operator-0.0.54/ssr-operator-0.0.54.tgz
+    version: 0.0.54
+  - apiVersion: v2
     appVersion: 1.23.3
     created: "2026-12-19T11:26:39.913171224Z"
     description: Deploy confluent schema registry for use with Strimzi Kafka Cluster
@@ -729,4 +743,4 @@ entries:
     urls:
     - https://github.com/Randsw/schema-registry-operator-strimzi/releases/download/ssr-operator-0.0.1/ssr-operator-0.0.1.tgz
     version: 0.0.1
-generated: "2026-12-19T11:26:39.913289049Z"
+generated: "2026-12-19T14:54:34.796716231Z"
