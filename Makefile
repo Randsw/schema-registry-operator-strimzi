@@ -145,6 +145,13 @@ COVERAGE_THRESHOLD ?= 85.0
 CONTROLLER_COVERAGE_THRESHOLD ?= 85.0
 CERTPROCESSOR_COVERAGE_THRESHOLD ?= 82.0
 
+# Per-function floor for the entry-point Reconcile function (currently ~88.5%)
+# so moving logic into stages cannot silently leave the coordinator untested.
+RECONCILE_FUNCTION_COVERAGE_THRESHOLD ?= 85.0
+
+# Mutation efficacy floor for the nightly gremlins run.
+MUTATION_EFFICACY_THRESHOLD ?= 70
+
 .PHONY: coverage-gate
 coverage-gate: ## Check filtered cover.out against COVERAGE_THRESHOLD (default 85.0%).
 	./hack/coverage-gate.sh cover.out $(COVERAGE_THRESHOLD)
@@ -156,6 +163,7 @@ test: manifests generate fmt vet envtest ## Run tests and enforce the filtered c
 	./hack/coverage-gate.sh cover.out $(COVERAGE_THRESHOLD)
 	./hack/coverage-gate.sh --package internal/controller cover.out $(CONTROLLER_COVERAGE_THRESHOLD)
 	./hack/coverage-gate.sh --package certProcessor cover.out $(CERTPROCESSOR_COVERAGE_THRESHOLD)
+	./hack/function-coverage-gate.sh Reconcile cover.out $(RECONCILE_FUNCTION_COVERAGE_THRESHOLD)
 
 # Fail when generated manifests/code differ from a clean checkout. CI runs
 # this before testing so a stale CRD/deepcopy copy can never pass silently.
@@ -187,7 +195,7 @@ test-stress: envtest ginkgo ## Repeat the controller suite to expose ordering/ra
 .PHONY: test-mutation
 test-mutation: envtest gremlins ## Run gremlins mutation testing on internal/controller.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
-		$(GREMLINS) unleash --workers 4 --timeout-coefficient 10 ./internal/controller
+		$(GREMLINS) unleash --workers 4 --timeout-coefficient 10 --threshold-efficacy $(MUTATION_EFFICACY_THRESHOLD) ./internal/controller
 
 # Run the envtest controller suite verbosely (the integration tests against
 # a local Kubernetes API server; NOT the kind-cluster e2e tests, which are
