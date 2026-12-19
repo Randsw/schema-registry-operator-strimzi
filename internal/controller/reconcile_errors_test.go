@@ -191,7 +191,7 @@ func TestReconcileDeploymentGetError(t *testing.T) {
 	assertReconcileErrorStatus(t, c, inst, "injected deployment get failure")
 }
 
-// a failing Status().Update must propagate the error and increment the
+// a failing status merge patch must propagate the error and increment the
 // reconcile-error metric.
 func TestReconcileStatusUpdateError(t *testing.T) {
 	scheme := newErrorPathScheme()
@@ -214,7 +214,7 @@ func TestReconcileStatusUpdateError(t *testing.T) {
 		})
 	})
 	if err == nil {
-		t.Fatal("expected the Status().Update failure to be returned")
+		t.Fatal("expected the status merge-patch failure to be returned")
 	}
 	if !errors.Is(err, injected) {
 		t.Fatalf("expected the injected error, got %v", err)
@@ -244,11 +244,11 @@ func TestReconcileErrorStatusWriteFailureDoesNotMaskOriginalError(t *testing.T) 
 				}
 				return c.Get(ctx, key, obj, opts...)
 			},
-			SubResourceUpdate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 				if subResourceName == "status" {
 					return statusErr
 				}
-				return c.SubResource(subResourceName).Update(ctx, obj, opts...)
+				return c.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
 			},
 		}).
 		Build()

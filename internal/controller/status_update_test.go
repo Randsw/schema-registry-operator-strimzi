@@ -33,26 +33,30 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
-// TestSetReconcileErrorStatusBoundedRetriesOnPersistentConflict covers the
-// pathological always-conflicting API server that the conflict_retry suite
-// does not exercise: setReconcileErrorStatus may retry exactly once after
-// refetching the object, and must then give up, log and return. It must never
-// loop, panic or hang the reconciler goroutine.
-func TestSetReconcileErrorStatusBoundedRetriesOnPersistentConflict(t *testing.T) {
+// TestSetReconcileErrorStatusUsesSingleMergePatch guards the merge-patch
+// status write contract: setReconcileErrorStatus performs one SubResourcePatch
+// (no full Status().Update, no conflict refetch loop) even when the API
+// server errors, logs the failure and returns without hanging.
+func TestSetReconcileErrorStatusUsesSingleMergePatch(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = strimziregistryoperatorv1beta1.AddToScheme(scheme)
 	inst := newTestInstance()
 	inst.Generation = 7
 	origStatus := inst.Status.DeepCopy()
 
+	patches := 0
 	updates := 0
 	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(inst).
 		WithStatusSubresource(inst).
 		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourceUpdate: func(_ context.Context, _ client.Client, _ string, obj client.Object, _ ...client.SubResourceUpdateOption) error {
+			SubResourcePatch: func(_ context.Context, _ client.Client, _ string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+				patches++
+				return apierrors.NewConflict(schema.GroupResource{Group: "test", Resource: "objects"}, inst.Name, errors.New("always stale"))
+			},
+			SubResourceUpdate: func(_ context.Context, _ client.Client, _ string, _ client.Object, _ ...client.SubResourceUpdateOption) error {
 				updates++
-				return apierrors.NewConflict(schema.GroupResource{Group: "test", Resource: "objects"}, obj.GetName(), errors.New("always stale"))
+				return nil
 			},
 		}).
 		Build()
@@ -67,11 +71,13 @@ func TestSetReconcileErrorStatusBoundedRetriesOnPersistentConflict(t *testing.T)
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("setReconcileErrorStatus hung on a persistent status conflict")
+		t.Fatal("setReconcileErrorStatus hung on a persistent status patch failure")
 	}
-
-	if updates != 2 {
-		t.Errorf("expected exactly 2 status update attempts (initial + one refetch retry), got %d", updates)
+	if patches != 1 {
+		t.Errorf("expected exactly one merge-patch attempt, got %d", patches)
+	}
+	if updates != 0 {
+		t.Errorf("expected no full Status().Update calls, got %d", updates)
 	}
 }
 
@@ -86,65 +92,61 @@ func TestSetProgressingStatusSkipsUnchangedStatus(t *testing.T) {
 	inst.Generation = 2
 	origStatus := inst.Status.DeepCopy()
 
-	updates := 0
+	patches := 0
 	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(inst).
 		WithStatusSubresource(inst).
 		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourceUpdate: func(ctx context.Context, c client.Client, subresource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-				updates++
-				return c.SubResource(subresource).Update(ctx, obj, opts...)
+			SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				patches++
+				return c.SubResource(subresource).Patch(ctx, obj, patch, opts...)
 			},
 		}).
 		Build()
 	r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
 
 	r.setProgressingStatus(context.Background(), inst, origStatus, logr.Logger{}, "rollout in progress")
-	if updates != 1 {
-		t.Fatalf("expected the first Progressing status to be written once, got %d writes", updates)
+	if patches != 1 {
+		t.Fatalf("expected the first Progressing status to be written once, got %d writes", patches)
 	}
 
 	// Same instance now carries the condition: the second pass must be a no-op.
 	origStatus = inst.Status.DeepCopy()
 	r.setProgressingStatus(context.Background(), inst, origStatus, logr.Logger{}, "rollout in progress")
-	if updates != 1 {
-		t.Errorf("expected no status write when Progressing is unchanged, got %d writes", updates)
+	if patches != 1 {
+		t.Errorf("expected no status write when Progressing is unchanged, got %d writes", patches)
 	}
 }
 
-func TestSetReconcileErrorStatusRefetchesOnConflict(t *testing.T) {
+func TestSetReconcileErrorStatusPatchesStoredStatus(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = strimziregistryoperatorv1beta1.AddToScheme(scheme)
 	inst := newTestInstance()
 	inst.Generation = 3
 	origStatus := inst.Status.DeepCopy()
 
-	updates := 0
+	patches := 0
 	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(inst).
 		WithStatusSubresource(inst).
 		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourceUpdate: func(ctx context.Context, c client.Client, subresource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-				updates++
-				if updates == 1 {
-					return apierrors.NewConflict(schema.GroupResource{Group: "test", Resource: "objects"}, obj.GetName(), errors.New("stale"))
-				}
-				return c.SubResource(subresource).Update(ctx, obj, opts...)
+			SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				patches++
+				return c.SubResource(subresource).Patch(ctx, obj, patch, opts...)
 			},
 		}).
 		Build()
 	r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
 
 	r.setReconcileErrorStatus(context.Background(), inst, origStatus, logr.Logger{}, errors.New("injected"))
-
-	if updates < 2 {
-		t.Fatalf("expected a refetch-and-retry status update, got %d update attempts", updates)
+	if patches != 1 {
+		t.Fatalf("expected one status merge patch, got %d", patches)
 	}
 	stored := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
 	if err := c.Get(context.Background(), types.NamespacedName{Name: inst.Name, Namespace: inst.Namespace}, stored); err != nil {
 		t.Fatalf("failed to get the CR: %v", err)
 	}
 	if stored.Status.Status != "ReconcileError" {
-		t.Errorf("expected ReconcileError status after the conflict retry, got %q", stored.Status.Status)
+		t.Errorf("expected ReconcileError status after the merge patch, got %q", stored.Status.Status)
 	}
 }

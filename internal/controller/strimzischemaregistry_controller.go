@@ -462,12 +462,10 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 			ObservedGeneration: instance.Generation,
 		})
 		instance.Status.Status = "InvalidSpec"
-		if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-			if err := r.Status().Update(ctx, instance); err != nil {
-				logger.Error(err, "Failed to update CR status")
-				monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-				return ctrl.Result{}, err
-			}
+		if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
+			logger.Error(err, "Failed to update CR status")
+			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+			return ctrl.Result{}, err
 		}
 		if r.Recorder != nil {
 			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, validation.reason, "Validate", "%s", validation.message)
@@ -486,12 +484,10 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 			ObservedGeneration: instance.Generation,
 		})
 		instance.Status.Status = "InvalidSpec"
-		if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-			if err := r.Status().Update(ctx, instance); err != nil {
-				logger.Error(err, "Failed to update CR status")
-				monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-				return ctrl.Result{}, err
-			}
+		if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
+			logger.Error(err, "Failed to update CR status")
+			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+			return ctrl.Result{}, err
 		}
 		if r.Recorder != nil {
 			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ClientAuthRequiresSecureHTTP", "Validate",
@@ -521,12 +517,10 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 			ObservedGeneration: instance.Generation,
 		})
 		instance.Status.Status = "InvalidSpec"
-		if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-			if err := r.Status().Update(ctx, instance); err != nil {
-				logger.Error(err, "Failed to update CR status")
-				monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-				return ctrl.Result{}, err
-			}
+		if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
+			logger.Error(err, "Failed to update CR status")
+			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+			return ctrl.Result{}, err
 		}
 		if r.Recorder != nil {
 			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ReplicasRequireUserTLSSecret", "Validate", "%s", msg)
@@ -551,12 +545,10 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 			ObservedGeneration: instance.Generation,
 		})
 		instance.Status.Status = "InvalidSpec"
-		if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-			if err := r.Status().Update(ctx, instance); err != nil {
-				logger.Error(err, "Failed to update CR status")
-				monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-				return ctrl.Result{}, err
-			}
+		if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
+			logger.Error(err, "Failed to update CR status")
+			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+			return ctrl.Result{}, err
 		}
 		if r.Recorder != nil {
 			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "NodePortRequiresNonClusterIP", "Validate", "%s", msg)
@@ -630,12 +622,10 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 				ObservedGeneration: instance.Generation,
 			})
 			instance.Status.Status = "InvalidTLSSecret"
-			if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-				if err := r.Status().Update(ctx, instance); err != nil {
-					logger.Error(err, "Failed to update CR status")
-					monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-					return ctrl.Result{}, err
-				}
+			if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
+				logger.Error(err, "Failed to update CR status")
+				monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
+				return ctrl.Result{}, err
 			}
 			if r.Recorder != nil {
 				r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "InvalidTLSSecret", "Validate", "%s", msg)
@@ -683,11 +673,9 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 				ObservedGeneration: instance.Generation,
 			})
 			instance.Status.Status = "InvalidStorageTopic"
-			if !equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-				if statusErr := r.Status().Update(ctx, instance); statusErr != nil {
-					logger.Error(statusErr, "Failed to update CR status")
-					return ctrl.Result{}, statusErr
-				}
+			if statusErr := r.patchStatusIfChanged(ctx, instance, origStatus); statusErr != nil {
+				logger.Error(statusErr, "Failed to update CR status")
+				return ctrl.Result{}, statusErr
 			}
 			if changed && r.Recorder != nil {
 				r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "InvalidStorageTopic", "Validate", "%s", err.Error())
@@ -1111,17 +1099,7 @@ func (r *StrimziSchemaRegistryReconciler) setReconcileErrorStatus(
 		// suppresses repeated backoff retries with the same message.
 		r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ReconcileError", "Reconcile", "%s", reconcileErr.Error())
 	}
-	updateErr := r.Status().Update(ctx, instance)
-	if errors.IsConflict(updateErr) {
-		// Do not retry the same stale object: refetch it once and apply the
-		// already-computed status on the fresh resourceVersion.
-		fresh := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
-		if err := r.Get(ctx, types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}, fresh); err == nil {
-			fresh.Status = instance.Status
-			updateErr = r.Status().Update(ctx, fresh)
-		}
-	}
-	if updateErr != nil {
+	if updateErr := r.patchStatusIfChanged(ctx, instance, origStatus); updateErr != nil {
 		logger.Error(updateErr, "Failed to update CR status with the reconcile error")
 	}
 }
@@ -1178,9 +1156,10 @@ func (r *StrimziSchemaRegistryReconciler) setCertificateGatingStatus(ctx context
 }
 
 // patchStatusIfChanged writes the status with a JSON merge patch when it
-// differs from the snapshot. Merge patches do not require the stale
-// resourceVersion and cannot clobber concurrently added condition types the
-// way a full Status().Update does.
+// differs from the snapshot. Every status write path in the reconciler uses
+// this helper: merge patches do not require the stale resourceVersion and
+// cannot clobber concurrently added condition types the way a full
+// Status().Update does.
 func (r *StrimziSchemaRegistryReconciler) patchStatusIfChanged(ctx context.Context,
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus) error {
@@ -1209,10 +1188,7 @@ func (r *StrimziSchemaRegistryReconciler) setProgressingStatus(ctx context.Conte
 		ObservedGeneration: instance.Generation,
 	})
 	instance.Status.Status = "NotReady"
-	if equality.Semantic.DeepEqual(origStatus, &instance.Status) {
-		return
-	}
-	if err := r.Status().Update(ctx, instance); err != nil {
+	if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
 		// Status lag must not fail reconciliation: the rollout itself already
 		// succeeded and the next pass will retry the status write.
 		logger.Error(err, "Failed to update CR status to Progressing")
