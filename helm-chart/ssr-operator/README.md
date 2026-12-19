@@ -142,6 +142,7 @@ cluster they reference) must live in the release namespace.
 | `metrics.enabled` | `true` | Create a `Service` for the operator metrics endpoint. |
 | `metrics.secure` | `true` | Serve metrics over HTTPS with authn/authz. controller-runtime generates an in-memory self-signed serving certificate, so no cert-manager or Secret is required; scrapers must present a bearer token allowed to `get` the non-resource URL `/metrics` (bind the release's metrics-reader `ClusterRole`). Opt out with `--set metrics.secure=false` to serve plain HTTP with **no** authn/authz. |
 | `metrics.port` | `8080` | Port the metrics endpoint binds to. |
+| `restChecks.enabled` | `true` | Query the Schema Registry REST API after the Deployment is ready to set the `Serving` condition, make `Ready` reflect serving failures and converge the live compatibility level. Set `false` to disable. |
 | `rbac.namespaceScoped` | `false` | `false`: cluster-wide `ClusterRole`/`ClusterRoleBinding`, watch all namespaces. `true`: namespaced `Role`/`RoleBinding` in the release namespace, watch only that namespace. |
 | `nameOverride` / `fullnameOverride` | `""` / `""` | Keep empty so resource names derive from the release name (see [Resource naming](#resource-naming)); overrides pin a shared name across releases. |
 | `serviceAccount.create` / `name` | `true` / `""` | Service account for the operator; an empty `name` falls back to the fullname template. |

@@ -170,15 +170,24 @@ func (r *StrimziSchemaRegistryReconciler) schemaRegistryTLSConfig(
 	}
 
 	caPEM := []byte(nil)
-	// Prefer the cert-manager/user TLS secret's ca.crt: for those paths the
-	// serving chain is not signed by the Strimzi cluster CA.
+	// For a cert-manager/user-provided TLS secret the serving chain is not
+	// necessarily signed by the Strimzi cluster CA: trust only the ca.crt
+	// carried by that same secret, and skip the check when it is absent
+	// (e.g. a pre-built JKS secret). Never fall back to the cluster CA for a
+	// user secret: a TLS verification failure would otherwise flip Ready to
+	// False for a perfectly healthy user-certificate deployment.
 	if name := effectiveTLSSecretName(instance); name != "" {
 		secret := &corev1.Secret{}
-		if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: instance.Namespace}, secret); err == nil {
-			caPEM = secret.Data["ca.crt"]
+		if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: instance.Namespace}, secret); err != nil {
+			logger.V(1).Info("Cannot verify the REST API certificate: TLS secret unavailable", "Secret.Name", name, "Reason", err)
+			return nil, false
 		}
-	}
-	if len(caPEM) == 0 {
+		caPEM = secret.Data["ca.crt"]
+		if len(caPEM) == 0 {
+			logger.V(1).Info("Skipping REST serving check: TLS secret has no ca.crt to verify the serving certificate", "Secret.Name", name)
+			return nil, false
+		}
+	} else {
 		clusterName, err := getStrimziClusterName(instance)
 		if err != nil {
 			return nil, false
@@ -203,9 +212,9 @@ func (r *StrimziSchemaRegistryReconciler) schemaRegistryTLSConfig(
 
 // reconcileFunctionalState adds the operator-side Serving condition and
 // converges the live compatibility level through the REST API. It is
-// best-effort: a registry that cannot be reached marks Serving=False but never
-// fails reconciliation, because Deployment readiness must stay authoritative
-// for the Ready condition.
+// best-effort: a registry that cannot be reached marks Serving=False and
+// reports that a recheck is needed (the caller then makes Ready reflect the
+// failed serving check), but it never fails reconciliation.
 func (r *StrimziSchemaRegistryReconciler) reconcileFunctionalState(
 	ctx context.Context,
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,

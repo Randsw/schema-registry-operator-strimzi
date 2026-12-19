@@ -107,7 +107,7 @@ spec:
 > **Note**
 > The default topic name is `registry-schemas`. It can now be overridden with `spec.kafkastoretopic`.
 > The name `_schemas` (Confluent's own default) isn't used because it isn't convenient to create with `KafkaTopic` resources.
-> For auto-creation, the replication factor follows `spec.kafkastoretopicreplicationfactor`; leave it unset to use Confluent's built-in default (`3`), or set `1` for small or single-node clusters.
+> For auto-creation, the replication factor follows `spec.kafkastoretopicreplicationfactor`. An explicit value must not exceed the number of Kafka brokers. When unset, the operator defaults it to the broker count on one- and two-broker clusters and otherwise preserves Confluent's built-in default (`3`).
 
 ### Step 2. Deploy a KafkaUser
 
@@ -192,14 +192,16 @@ Schema Registry can be accessed using service in namespace where StrimziSchemaRe
 
 > **`StrimziSchemaRegistry` write access is workload-administrator access.**
 > `spec.template` is a full PodTemplateSpec: an editor can choose arbitrary
-> images, containers, service accounts, hostPath/Secret volumes and security
-> contexts, which the operator creates with its own privileges (H-5). Do not
-> grant the `strimzischemaregistry-editor-role` (or equivalent CR write access)
-> to tenants who are not allowed to create workloads in that namespace. For a
-> weaker tenant boundary, use a separate namespace per tenant and restrict who
-> may edit the CR; admission policies that reject privileged pods, hostPath,
-> arbitrary service accounts and unexpected Secret mounts are strongly
-> recommended. A future restricted template mode is tracked separately.
+> images, sidecars, service accounts, Secret volumes and security contexts,
+> which the operator creates with its own privileges (H-5). CRD admission
+> rejects a template with no containers, a missing first-container image,
+> privileged containers or init containers, `hostNetwork` and `hostPath`
+> volumes, but the template is still not a sandbox for untrusted tenants. Do
+> not grant the `strimzischemaregistry-editor-role` (or equivalent CR write
+> access) to tenants who are not allowed to create workloads in that namespace.
+> For a weaker tenant boundary, use a separate namespace per tenant and
+> restrict who may edit the CR; admission policies limiting arbitrary service
+> accounts and unexpected Secret mounts are still recommended.
 
 ## 6. StrimziSchemaRegistry configuration properties
 
@@ -302,6 +304,17 @@ spec:
   before expiry: the secret is updated in place, a `TLSCertificateRenewed` event is emitted and the Schema Registry
   pods are rolled so the new keystore is loaded. Certificates you provide yourself via `tlssecretName` are never
   touched by the operator.
+
+  **Trust coupling and cluster-CA limitations:** the operator-generated REST API certificate is signed with the
+  Strimzi cluster CA private key. With `clientauth` enabled, the REST API verifies client certificates against
+  the same cluster CA, so any KafkaUser certificate signed by that CA is a valid REST API client certificate;
+  serving trust and client-auth trust are not isolated. For a separate serving CA use `spec.certificate`
+  (cert-manager), while noting that `clientauth` clients are still verified against the Strimzi cluster CA.
+  The operator reads the Strimzi-generated cluster CA secrets named `<kafka-cluster-name>-cluster-ca-cert`
+  (`ca.crt`) and `<kafka-cluster-name>-cluster-ca` (`ca.key`); a Kafka CR using a user-supplied
+  `spec.clusterCa.certificateAndKey.secretName` (for example a cert-manager-managed CA) is not discovered by the
+  operator and leaves managed keystores/truststores waiting for the default-named secrets. Use the
+  Strimzi-generated cluster CA or provide the expected secrets under those names.
   If the operator-generated `<name>-tls` secret or the operator-managed `<name>-jks` secret is deleted manually,
   the operator recreates it automatically on the next reconciliation and rolls the Schema Registry pods, so a
   deleted secret no longer breaks the next pod restart.
@@ -413,8 +426,9 @@ spec:
 
   **Trust:** with a cert-manager-issued certificate, REST API clients must trust the cert-manager CA (not the
   Strimzi cluster CA). REST API mTLS (`clientauth`) is independent of the serving certificate: client
-  certificates are still verified against the Strimzi cluster CA. The chart ships the RBAC for Certificates;
-  cert-manager itself is not bundled and must be installed separately.
+  certificates are still verified against the Strimzi cluster CA, so cert-manager separates the serving CA but
+  does not isolate REST client authentication from the Kafka trust domain. The chart ships the RBAC for
+  Certificates; cert-manager itself is not bundled and must be installed separately.
 
 - `kafkastoretopic` is the name of the Kafka topic Schema Registry uses to store schemas. Default is `registry-schemas`.
 
@@ -427,7 +441,11 @@ spec:
   See also: Schema Registry [kafkastore.topic](https://docs.confluent.io/platform/current/schema-registry/installation/config.html#kafkastore-topic) docs.
 
 - `kafkastoretopicreplicationfactor` is the replication factor used when Schema Registry creates the storage topic.
-  It has no default: leave it unset to preserve Confluent's built-in default (`3`), or set `1` for small or single-node clusters. The value must be `>= 1`.
+  The value must be `>= 1` and must not exceed the number of Kafka brokers in the selected Kafka cluster
+  (the operator validates it against the broker count; an impossible value is reported as
+  `Ready=False/InvalidReplicationFactor` with status `InvalidSpec`). When unset, the operator defaults it to
+  the broker count on one- and two-broker clusters (where Confluent's built-in default `3` cannot be satisfied)
+  and otherwise preserves the built-in default (`3`).
 
   See also: Schema Registry [kafkastore.topic.replication.factor](https://docs.confluent.io/platform/current/schema-registry/installation/config.html#kafkastore-topic-replication-factor) docs.
 
@@ -457,6 +475,14 @@ spec:
   User-only entries are appended after the operator's in a deterministic order.
   The `Deployment` selector continues to match only the operator's labels, so
   user labels never affect pod selection.
+
+  By default the operator sets `automountServiceAccountToken: false` (unless
+  the template explicitly sets it), applies the hardened non-root/RuntimeDefault
+  pod security context, and applies the same restricted container security
+  defaults to both `containers` and `initContainers`. CRD CEL rules reject a
+  template without containers, an empty first-container image, privileged
+  containers/init containers, `hostNetwork`, and `hostPath` volumes at admission
+  time.
 
 - `service.type` is the Kubernetes Service type. Valid values: `ClusterIP` (default), `NodePort`, `LoadBalancer`.
 - `service.port` overrides the Service port. Defaults to `80` for plain HTTP and `443` for TLS REST endpoints.
@@ -875,23 +901,30 @@ a recovering cluster. Use an external synthetic check against
 `GET /subjects` (or a client-level health check) when you need
 store-verified readiness.
 
-**Optional REST-based serving check.** Starting the operator with
-`--enable-schema-registry-rest` (Helm: `restChecks.enabled=true`) makes the
-reconciler query the registry after the Deployment is ready:
+**REST-based serving check (enabled by default in the Helm chart).** Starting
+the operator with `--enable-schema-registry-rest` (Helm:
+`restChecks.enabled=true`, the chart default) makes the reconciler query the
+registry after the Deployment is ready:
 
 - `GET /mode` drives a `Serving` condition on the CR. `Serving=True` means the
   JVM answered `READWRITE`, so "functionally serving" is observable separately
   from the replica-count-based `Ready` condition.
-- `GET /config` + `PUT /config` converge the live compatibility level. The
-  `SCHEMA_REGISTRY_SCHEMA_COMPATIBILITY_LEVEL` env var remains the startup
+- When the check is enabled and fails, `Ready` is also set to
+  `False/ServingNotReady` and reconciliation requeues about every minute until
+  the registry serves again.
+- `GET /config` + `PUT /config` converge the live compatibility level so a
+  post-creation `spec.compatibilitylevel` change reaches the running registry.
+  The `SCHEMA_REGISTRY_SCHEMA_COMPATIBILITY_LEVEL` env var remains the startup
   default.
 
 The check is best-effort: an unreachable registry sets `Serving=False` with the
-error, never fails reconciliation, and never changes `Ready`. It is skipped
-when REST mutual TLS is enabled (the operator does not hold a client
-certificate) or when the serving certificate cannot be verified against the
-cluster CA / the cert-manager secret's `ca.crt`. The kubelet probes remain
-TCP/HTTP and their limitation above still applies.
+error and never returns a reconcile error. It is skipped when REST mutual TLS
+is enabled (the operator does not hold a client certificate) or when the
+serving certificate cannot be verified against the cluster CA / the
+cert-manager secret's `ca.crt`; in those skip cases `Ready` stays driven by the
+Deployment rollout. Set `restChecks.enabled=false` (or omit the CLI flag) to
+disable REST checks. The kubelet probes remain TCP/HTTP and their limitation
+above still applies.
 
 **Metrics TLS.** The metrics server defaults to an in-memory self-signed
 certificate. This is an accepted trade-off because `--metrics-secure=true`

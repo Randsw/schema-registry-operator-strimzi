@@ -234,7 +234,7 @@ phase0-baseline: ## Read-only rendered-spec baseline (PHASE0_NAMESPACE required)
 
 .PHONY: build
 build: manifests generate fmt vet ## Build manager binary.
-	go build -o bin/manager cmd/main.go
+	go build -trimpath -ldflags "-X main.version=$(VERSION)" -o bin/manager cmd/main.go
 
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.

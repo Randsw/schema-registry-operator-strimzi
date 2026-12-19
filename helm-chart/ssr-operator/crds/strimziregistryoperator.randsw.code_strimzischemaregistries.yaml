@@ -4103,6 +4103,31 @@ spec:
               message: 'spec.certificate requires spec.securehttp: cert-manager issues
                 the REST API serving certificate'
               rule: '!has(self.certificate) || self.securehttp'
+            - fieldPath: .template.spec.containers
+              message: spec.template.spec.containers must contain the Schema Registry
+                container
+              rule: has(self.template.spec.containers) && self.template.spec.containers.size()
+                > 0
+            - fieldPath: .template.spec.containers
+              message: spec.template.spec.containers[0].image is required
+              rule: has(self.template.spec.containers) && self.template.spec.containers.size()
+                > 0 && self.template.spec.containers[0].image != ''
+            - fieldPath: .template.spec.hostNetwork
+              message: 'spec.template.spec.hostNetwork is not allowed: the Schema
+                Registry pod must not share the host network namespace'
+              rule: '!has(self.template.spec.hostNetwork) || !self.template.spec.hostNetwork'
+            - fieldPath: .template.spec.containers
+              message: spec.template.spec.containers must not set securityContext.privileged=true
+              rule: '!has(self.template.spec.containers) || self.template.spec.containers.all(c,
+                !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)'
+            - fieldPath: .template.spec.initContainers
+              message: spec.template.spec.initContainers must not set securityContext.privileged=true
+              rule: '!has(self.template.spec.initContainers) || self.template.spec.initContainers.all(c,
+                !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)'
+            - fieldPath: .template.spec.volumes
+              message: spec.template.spec.volumes must not use hostPath volumes
+              rule: '!has(self.template.spec.volumes) || self.template.spec.volumes.all(v,
+                !has(v.hostPath))'
           status:
             properties:
               conditions:

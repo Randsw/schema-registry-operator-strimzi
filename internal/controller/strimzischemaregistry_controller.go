@@ -704,12 +704,21 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{}, err
 	}
 
+	// Resolve the effective storage topic replication factor from the Kafka
+	// broker count: validate an explicit value against it, and default it on
+	// small clusters where Confluent's built-in default of 3 cannot be met
+	// (H3). The effective copy is used only for rendering the Deployment.
+	effectiveInstance, err := r.resolveTopicReplicationFactor(ctx, instance, strimziClusterName, logger)
+	if err != nil {
+		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+	}
+
 	// Check if the Deployment already exists, if not create a new one
 	found := &apps.Deployment{}
 	err = r.Get(ctx, types.NamespacedName{Name: instance.Name + deploySuffix, Namespace: instance.Namespace}, found)
 	if err != nil && errors.IsNotFound(err) {
 		// Define a new Deployment
-		deployment, err := r.createDeployment(instance, ctx, logger)
+		deployment, err := r.createDeployment(effectiveInstance, ctx, logger)
 		if err != nil {
 			logger.Error(err, "Failed to create deployment")
 			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
@@ -746,7 +755,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	// JKS file) followed by a second rollout once the spec change landed. With
 	// the spec reconciled first, a rotation rollout is applied on the next
 	// pass against the current spec — never before it.
-	updatedDep, specChanged, err := r.updateExistingDeployment(instance, ctx, logger, found)
+	updatedDep, specChanged, err := r.updateExistingDeployment(effectiveInstance, ctx, logger, found)
 	if err != nil {
 		logger.Error(err, "Failed to reconcile deployment spec changes")
 		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
@@ -812,8 +821,25 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	meta.SetStatusCondition(&instance.Status.Conditions, condition)
 	servingNeedsRecheck := false
 	if condition.Status == metav1.ConditionTrue {
-		instance.Status.Status = "Ok"
 		servingNeedsRecheck = r.reconcileFunctionalState(ctx, instance, logger)
+		if servingNeedsRecheck {
+			// The REST serving check is enabled and failed: Ready must not
+			// claim the registry can serve while Serving is False (H3).
+			message := "Schema Registry Deployment is ready but the REST serving check failed"
+			if serving := meta.FindStatusCondition(instance.Status.Conditions, "Serving"); serving != nil && serving.Message != "" {
+				message = serving.Message
+			}
+			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+				Type:               "Ready",
+				Status:             metav1.ConditionFalse,
+				Reason:             "ServingNotReady",
+				Message:            message,
+				ObservedGeneration: instance.Generation,
+			})
+			instance.Status.Status = "NotReady"
+		} else {
+			instance.Status.Status = "Ok"
+		}
 	} else {
 		instance.Status.Status = "NotReady"
 		if r.SchemaRegistryClient != nil {

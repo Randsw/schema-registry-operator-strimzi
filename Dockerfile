@@ -9,6 +9,7 @@ FROM --platform=$BUILDPLATFORM golang:1.27 AS builder
 # empty on a native build (where the builder's own platform is used).
 ARG TARGETOS
 ARG TARGETARCH
+ARG VERSION=dev
 
 WORKDIR /workspace
 # Copy the Go Modules manifests
@@ -27,7 +28,8 @@ COPY . .
 # deepcopy code, ...) are committed to the repository and are not part of the image.
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -o bin/manager cmd/main.go
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags "-X main.version=${VERSION}" -o bin/manager cmd/main.go
 
 # Runtime stage: distroless/static.
 # The manager is a static, CGO-free binary (CGO_ENABLED=0), and certProcessor

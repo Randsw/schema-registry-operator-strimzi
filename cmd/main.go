@@ -19,6 +19,7 @@ package main
 import (
 	"crypto/tls"
 	"flag"
+	"fmt"
 	"os"
 	"strings"
 
@@ -48,6 +49,9 @@ import (
 var (
 	scheme   = runtime.NewScheme()
 	setupLog = ctrl.Log.WithName("setup")
+	// version is stamped at build time with
+	// -ldflags "-X main.version=<version>" (see Makefile and Dockerfile).
+	version = "dev"
 )
 
 func init() {
@@ -87,6 +91,7 @@ func main() {
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var enableSchemaRegistryRest bool
+	var showVersion bool
 	var metricsCertDir, metricsCertName, metricsKeyName string
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
@@ -101,6 +106,7 @@ func main() {
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
 	flag.BoolVar(&enableSchemaRegistryRest, "enable-schema-registry-rest", false,
 		"Query the Schema Registry REST API to add a Serving condition and converge the live compatibility level")
+	flag.BoolVar(&showVersion, "version", false, "Print the operator version and exit")
 	flag.StringVar(&metricsCertDir, "metrics-cert-dir", "",
 		"Directory containing the metrics server serving certificate (metrics.crt/metrics.key). "+
 			"Empty keeps the in-memory self-signed certificate, which is safe because secure metrics enforce authn/authz.")
@@ -123,6 +129,11 @@ func main() {
 	}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
+
+	if showVersion {
+		fmt.Println(version)
+		return
+	}
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
