@@ -36,7 +36,7 @@ import (
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
 )
 
-// C-5: a SASL registry whose KafkaUser SCRAM credentials secret does not exist
+// a SASL registry whose KafkaUser SCRAM credentials secret does not exist
 // yet must not produce a Deployment whose pods cannot start. Reconcile must
 // surface the missing secret on the CR status and create nothing, then
 // converge once the secret appears. The secret is named after the registry,

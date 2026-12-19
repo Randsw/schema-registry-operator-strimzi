@@ -63,7 +63,7 @@ func expectControllerOwner(obj client.Object, cr *strimziregistryoperatorv1beta1
 		"blockOwnerDeletion must be set so foreground deletion waits for the owned object")
 }
 
-// T-7: after a full reconcile every operator-managed object must be owned by
+// after a full reconcile every operator-managed object must be owned by
 // the CR (controller reference + live UID). The suite asserts existence and
 // content of these objects but rarely ownership, so a regression that drops
 // SetControllerReference would leak resources after CR deletion without any

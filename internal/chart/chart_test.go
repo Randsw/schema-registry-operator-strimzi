@@ -134,7 +134,7 @@ func TestValuesImageTagNotMutableLatest(t *testing.T) {
 // when it is unset the Deployment template must fall back to
 // .Chart.AppVersion, so a stale appVersion directly changes the deployed
 // operator binary (release automation keeps appVersion in sync with the
-// released operator version, see .releaserc.yaml).
+// released operator version, see.releaserc.yaml).
 func TestChartAppVersionMatchesDefaultImageTag(t *testing.T) {
 	root := repoRoot(t)
 
@@ -176,7 +176,7 @@ func TestChartAppVersionMatchesDefaultImageTag(t *testing.T) {
 		return
 	}
 
-	// tag unset: the Deployment template must fall back to .Chart.AppVersion.
+	// tag unset: the Deployment template must fall back to.Chart.AppVersion.
 	depData, err := os.ReadFile(filepath.Join(root, "helm-chart", "ssr-operator", "templates", "deployment.yaml"))
 	if err != nil {
 		t.Fatalf("failed to read templates/deployment.yaml: %v", err)
@@ -659,7 +659,7 @@ func TestChartManagerRoleMatchesGeneratedRBAC(t *testing.T) {
 }
 
 // TestGeneratedRBACOmitsUnusedPatchVerbs guards the least-privilege contract
-// (audit M-1): the controller never patches Deployments, Services, Secrets or
+// The controller never patches Deployments, Services, Secrets or
 // NetworkPolicies (it creates, updates or deletes them), so the generated
 // manager role must not grant the patch verb on those resources. An unused
 // patch grant would let a compromised operator mutate pod specs or credentials
@@ -699,7 +699,7 @@ func TestGeneratedRBACOmitsUnusedPatchVerbs(t *testing.T) {
 }
 
 // TestGeneratedRBACRestrictsOwnCRVerbs guards the least-privilege contract
-// (audit H-2): the operator only reads StrimziSchemaRegistry CRs, removes
+// The operator only reads StrimziSchemaRegistry CRs, removes
 // legacy finalizers via Update and writes status. It never creates, patches or
 // deletes a CR, so those verbs must not be granted — a compromised operator pod
 // holding delete on strimzischemaregistries could wipe every registry in the
@@ -1132,7 +1132,7 @@ func TestValuesMemoryDefaultsCoverReconciliationHeadroom(t *testing.T) {
 		t.Errorf("values.yaml image.resources.requests.memory = %q, want 256Mi", got)
 	}
 
-	// M-12: the Kustomize install path must not keep the old 128Mi/64Mi
+	// the Kustomize install path must not keep the old 128Mi/64Mi
 	// defaults. Parse the manager Deployment and compare the full resources
 	// block with the Helm values so the two install paths cannot drift.
 	managerData, err := os.ReadFile(filepath.Join(repoRoot(t), "config", "manager", "manager.yaml"))

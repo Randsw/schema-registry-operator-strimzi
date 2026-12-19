@@ -37,7 +37,7 @@ import (
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
 )
 
-// C-2: a Strimzi Kafka cluster that is not ready yet (its CR carries no
+// a Strimzi Kafka cluster that is not ready yet (its CR carries no
 // status.listeners) must make Reconcile wait gracefully: surface an actionable
 // error on the CR, create no partial resources, and converge on its own once
 // the listener appears. The getKafkaBootstrapServers error strings are

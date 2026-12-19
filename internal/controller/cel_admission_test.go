@@ -13,7 +13,7 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-// T-11 (Phase 5): exercise the generated CEL rules through a real API server,
+// exercise the generated CEL rules through a real API server,
 // not only through the controller re-check.
 var _ = Describe("CEL admission rules", func() {
 	It("rejects multi-replica HTTPS at admission", func() {

@@ -48,7 +48,7 @@ func sortedRequestNames(requests []reconcile.Request) []types.NamespacedName {
 	return names
 }
 
-// T-1: the Kafka CR watch must map by the Kafka CR's name — Strimzi never
+// the Kafka CR watch must map by the Kafka CR's name — Strimzi never
 // sets the strimzi.io/cluster label on the Kafka CR itself, only on the
 // resources it manages and (mandatorily) on KafkaUser CRs. The fixtures below
 // therefore deliberately use an unlabeled, real-shaped Kafka CR. If the mapper
@@ -155,10 +155,10 @@ func TestMapKafkaToRequests(t *testing.T) {
 	})
 }
 
-// P3.7: SetupWithManager installs the Kafka watch mapper through
+// SetupWithManager installs the Kafka watch mapper through
 // kafkaWatchMapper(), whose value can be supplied as a constructor argument
 // (KafkaWatchMapper). A nil field must select the production name-based mapper
-// so the C-1 behavior is unchanged; a set field must be used verbatim so the
+// so the  behavior is unchanged; a set field must be used verbatim so the
 // watch pipeline can be exercised without reaching into package internals.
 func TestKafkaWatchMapperInjection(t *testing.T) {
 	scheme := runtime.NewScheme()
@@ -203,7 +203,7 @@ func TestKafkaWatchMapperInjection(t *testing.T) {
 	})
 }
 
-// TestMapKafkaTopicToRequests covers the KafkaTopic watch mapper (M-1): a
+// TestMapKafkaTopicToRequests covers the KafkaTopic watch mapper: a
 // topic event must enqueue exactly the CRs whose effective storage topic is
 // that topic. Repairing the topic then converges the CR without waiting for
 // the error backoff clock.

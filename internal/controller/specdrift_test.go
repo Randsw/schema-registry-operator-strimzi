@@ -222,7 +222,7 @@ func TestUpdateExistingDeploymentPatchesSpecDrift(t *testing.T) {
 	})
 }
 
-// TestRecreateDeploymentForLegacySelector_CreateError covers the U-9 error
+// TestRecreateDeploymentForLegacySelector_CreateError covers the  error
 // branch: when the replacement Deployment Create fails after the legacy
 // Deployment was deleted, the error must be returned (surfacing as a
 // ReconcileError on the CR through the Reconcile wrapper) and a subsequent

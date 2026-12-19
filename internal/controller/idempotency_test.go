@@ -34,7 +34,7 @@ import (
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
 )
 
-// C-4: Reconcile must be idempotent in steady state — running it again on a
+// Reconcile must be idempotent in steady state — running it again on a
 // converged CR must not write to any owned object. A write on every pass would
 // bump resourceVersions, re-trigger the For() watch, and hot-loop the
 // operator. The spec uses PLAINTEXT so the owned-object set is just the

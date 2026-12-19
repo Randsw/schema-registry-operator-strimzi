@@ -662,7 +662,7 @@ func TestGetKafkaUser(t *testing.T) {
 	})
 }
 
-// TestResolveKafkaAuthMissingUserMessage guards the M-3/M-5 diagnosability
+// TestResolveKafkaAuthMissingUserMessage guards the / diagnosability
 // contract: a missing KafkaUser is reported as a dependency-not-ready
 // condition that names the convention (the user must be named after the CR),
 // never as an authentication-type mismatch.
@@ -692,7 +692,7 @@ func TestResolveKafkaAuthMissingUserMessage(t *testing.T) {
 	}
 }
 
-// TestCredentialSecretNotFoundMessage guards audit L-6: when Strimzi has not
+// TestCredentialSecretNotFoundMessage guards when Strimzi has not
 // yet materialized the KafkaUser credential secret, both the mTLS and SASL
 // paths must surface an actionable "waiting for Strimzi" dependency message
 // instead of a raw API-server NotFound.

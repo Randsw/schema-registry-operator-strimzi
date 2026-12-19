@@ -243,7 +243,7 @@ func TestRecreateMissingTLSSecretAnnotationRollout(t *testing.T) {
 	})
 }
 
-// TestHandleTLSCertExpiryRegeneratesIncompleteSecret covers H-2: a managed
+// TestHandleTLSCertExpiryRegeneratesIncompleteSecret covers a managed
 // -tls secret with missing required material must be regenerated in place and
 // rolled, rather than skipped until a source Secret rotates.
 func TestHandleTLSCertExpiryRegeneratesIncompleteSecret(t *testing.T) {
@@ -467,7 +467,7 @@ func TestHandleTLSCertExpiryCASecretNotFound(t *testing.T) {
 	})
 }
 
-// F2: the expiry-based renewal must also work through the full Reconcile entry
+// the expiry-based renewal must also work through the full Reconcile entry
 // point, not only when handleTLSCertExpiry is called directly. This spec pins
 // the renewal threshold, reconciles a SecureHTTP CR with an operator-managed
 // certificate, and asserts the secret is renewed, the Deployment rolls, and a

@@ -35,7 +35,7 @@ import (
 	"github.com/randsw/schema-registry-operator-strimzi/internal/testutil"
 )
 
-// T-6: SASL_PLAINTEXT with REST API mutual TLS. This is the only auth mode
+// SASL_PLAINTEXT with REST API mutual TLS. This is the only auth mode
 // where the cluster-CA truststore is built by the client-auth path rather than
 // the Kafka TLS path, so the rotation logic differs from SASL_SSL. The unit
 // suite covers the handler; this spec proves the composed reconcile against a

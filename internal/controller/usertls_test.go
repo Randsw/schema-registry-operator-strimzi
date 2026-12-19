@@ -51,7 +51,7 @@ import (
 // validUserTLSSecretData returns secret data satisfying the PRESENCE part of
 // the user-provided TLS secret contract: a JKS keystore plus both passwords.
 // The keystore bytes are deliberately not decodable; tests that exercise the
-// material validation (H-1) must use validPrebuiltJKSSecretData instead.
+// material validation must use validPrebuiltJKSSecretData instead.
 func validUserTLSSecretData() map[string][]byte {
 	return map[string][]byte{
 		"tls-keystore.jks":  []byte("keystore-bytes"),
@@ -572,7 +572,7 @@ func TestMapSecretToRequests(t *testing.T) {
 		expectRequests(t, reconciler.mapSecretToRequests(ctx, secret), "sr-name")
 	})
 
-	// B11 pre-filters: Secret events are cluster-wide, so irrelevant events
+	//  pre-filters: Secret events are cluster-wide, so irrelevant events
 	// must exit before any CR List call. These subtests count List calls with
 	// a fake-client interceptor.
 	srTLSSuffixed := newTestInstance()
@@ -1798,7 +1798,7 @@ func TestHandleUserTLSSecretRotationPEM(t *testing.T) {
 	})
 }
 
-// TestHandleUserTLSSecretRotationPEM_DerivedSecretError covers the U-10 error
+// TestHandleUserTLSSecretRotationPEM_DerivedSecretError covers the  error
 // branch: when the derived JKS secret regeneration fails (here: the derived
 // secret exists but is controlled by another registry, which
 // ensureDerivedJKSSecret refuses to touch), the error must be propagated and
@@ -1862,7 +1862,7 @@ func TestHandleUserTLSSecretRotationPEM_DerivedSecretError(t *testing.T) {
 	}
 }
 
-// TestHandleUserTLSSecretRotationPEM_LegacyMountMigration covers the U-17
+// TestHandleUserTLSSecretRotationPEM_LegacyMountMigration covers the
 // upgrade-migration branch: the deployment's tlsVersion annotation already
 // matches the user secret version, but the rest-api-tls volume still mounts
 // the legacy derived-secret name. The mounts must be repointed and the pods

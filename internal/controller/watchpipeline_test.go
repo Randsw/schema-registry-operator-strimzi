@@ -35,7 +35,7 @@ import (
 	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
 )
 
-// I-1: the KafkaUser secret watch pipeline end to end. The unit tests pin
+// the KafkaUser secret watch pipeline end to end. The unit tests pin
 // the mapper and the rotation handler in isolation; this spec proves the
 // real envtest watch pipeline: bumping the KafkaUser secret's resourceVersion
 // (a SCRAM credential rotation) flows through the Secret watch, the mapper
@@ -223,7 +223,7 @@ var _ = Describe("KafkaUser secret watch pipeline", func() {
 	})
 })
 
-// I-2: the spec.service ClusterIP→NodePort transition on a live CR. The unit
+// the spec.service ClusterIP→NodePort transition on a live CR. The unit
 // tests pin createService and mergeServicePorts in isolation; this spec
 // proves the transition through a real reconcile against the envtest API
 // server: the Service is updated in place to NodePort with the pinned port,

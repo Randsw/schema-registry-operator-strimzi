@@ -74,7 +74,7 @@ func (c *conflictInjectingClient) attemptsSoFar() int {
 	return c.attempts
 }
 
-// T-3: a 409 Conflict injected on the Deployment Update in the middle of a
+// a 409 Conflict injected on the Deployment Update in the middle of a
 // reconcile must surface as a returned error (so the workqueue retries), leave
 // the live Deployment untouched, and be resolved by the next reconcile with
 // the rollout markers intact — not rolled a second time. The existing suite

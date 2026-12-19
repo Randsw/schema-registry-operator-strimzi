@@ -30,8 +30,8 @@ import (
 )
 
 // BenchmarkMapSecretToRequests name-path benchmarks the Secret mapper on a
-// namespace with 50 StrimziSchemaRegistry CRs — the "busy cluster" shape from
-// audit M-7. The pre-index mapper listed every CR in the namespace for every
+// namespace with 50 StrimziSchemaRegistry CRs — the "busy cluster" shape on a busy
+// cluster. The pre-index mapper listed every CR in the namespace for every
 // non-operator-controlled Secret event: ~360µs/op and ~450KB/op on the fake
 // client baseline. The field index makes the production cache do a keyed
 // lookup instead; the fake client still filters in memory, so these numbers

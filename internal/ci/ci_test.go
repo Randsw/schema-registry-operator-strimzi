@@ -400,7 +400,7 @@ func TestDeployJobDoesNotOverwriteLatestTag(t *testing.T) {
 // tag-triggered build workflow is the only place that publishes the mutable
 // "latest" tag, and only for non-prerelease semver tags. latest=auto lets
 // docker/metadata-action derive latest from the tag, so stable tags
-// (1.19.0) publish :latest while prerelease tags cut from develop
+// (1.19.0) publish:latest while prerelease tags cut from develop
 // (1.19.1-develop.1, matched by the '*.*.*' trigger) do not — latest=true
 // would force the mutable tag on every prerelease build and overwrite
 // ghcr.io/randsw/strimzi-schema-registry-operator:latest with unreleased
@@ -413,7 +413,7 @@ func TestBuildWorkflowKeepsLatestTag(t *testing.T) {
 
 	// latest=true must not appear anywhere in the metadata-action step: the
 	// flavor is the only place the mutable tag is configured there, and
-	// forcing it would republish :latest on prerelease builds too.
+	// forcing it would republish:latest on prerelease builds too.
 	if block := metadataActionStepBlock(t, "build.yaml"); strings.Contains(block, "latest=true") {
 		t.Error("build.yaml metadata-action step must not contain latest=true; it forces the mutable latest tag on prerelease builds (use latest=auto)")
 	}
@@ -449,7 +449,7 @@ func TestDockerfileRuntimeStageIsDistrolessWithoutSubprocessTools(t *testing.T) 
 	// No instruction line may (re)install subprocess tooling. Comment lines
 	// are skipped so the stage comments can still explain why the tools are
 	// gone; any executable instruction (RUN lines and their continuations,
-	// COPY, ...) carrying one of these tokens is a regression.
+	// COPY,...) carrying one of these tokens is a regression.
 	for _, line := range strings.Split(string(data), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
@@ -484,7 +484,7 @@ func loadWorkflowTriggers(t *testing.T, name string) workflowTriggers {
 		t.Fatalf("failed to read workflow %s: %v", name, err)
 	}
 	// The document is decoded key-by-key: the other top-level keys (name,
-	// jobs, ...) have unrelated shapes, so only the trigger document is
+	// jobs,...) have unrelated shapes, so only the trigger document is
 	// unmarshaled into the struct.
 	var raw map[string]json.RawMessage
 	if err := sigsyaml.Unmarshal(data, &raw); err != nil {
@@ -506,7 +506,7 @@ func loadWorkflowTriggers(t *testing.T, name string) workflowTriggers {
 
 // TestTestReleasePathFiltersCoverConfigReleasercAndMakefile guards the
 // trigger contract: config/** carries the CRD/RBAC manifests asserted by
-// internal/chart/chart_test.go, .releaserc.yaml the release automation
+// internal/chart/chart_test.go,.releaserc.yaml the release automation
 // asserted by internal/ci/ci_test.go, and the Makefile the build/test
 // entry points. A change touching only those files must trigger this
 // workflow on pushes and pull requests instead of bypassing CI entirely.

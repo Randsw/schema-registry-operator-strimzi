@@ -270,7 +270,7 @@ func TestHandleClientAuthTruststoreRotationAnnotationRollout(t *testing.T) {
 	})
 }
 
-// TestHandleSASLSecretRotation_ClusterCAGetError covers the U-8 error branch:
+// TestHandleSASLSecretRotation_ClusterCAGetError covers the  error branch:
 // a cluster CA secret Get failure in SASL_SSL must be returned to the caller
 // instead of being treated as a rotation trigger, and no truststore rebuild
 // may be attempted (the -jks secret stays untouched).
@@ -333,7 +333,7 @@ func TestHandleSASLSecretRotation_ClusterCAGetError(t *testing.T) {
 	}
 }
 
-// TestHandleSASLSecretRotationSecretGetErrors covers the U-8 branch for the
+// TestHandleSASLSecretRotationSecretGetErrors covers the  branch for the
 // KafkaUser credential secret: a non-NotFound Get failure must be returned to
 // the caller before any truststore work, so a transient API error never reads
 // as a rotation trigger. The cluster-CA secret Get failure is covered by

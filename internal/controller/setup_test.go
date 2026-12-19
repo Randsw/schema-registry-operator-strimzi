@@ -40,7 +40,7 @@ import (
 	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
 )
 
-// T-2 (C-1,U-1): the watch pipeline wired by SetupWithManager. The Kafka watch
+// the watch pipeline wired by SetupWithManager. The Kafka watch
 // must converge listener/status changes for a real-shaped Kafka CR — Strimzi
 // never puts the strimzi.io/cluster label on the Kafka CR itself, so the watch
 // can only work because mapKafkaToRequests matches the Kafka CR name against
@@ -253,7 +253,7 @@ var _ = Describe("Kafka CR watch pipeline (T-2)", func() {
 		Expect(k8sClient.Status().Update(ctx, updated)).To(Succeed())
 
 		By("asserting the Deployment env converges through the Kafka watch")
-		// 20s is deliberately well below the 60s H-3 requeue still present in
+		// 20s is deliberately well below the 60s  requeue still present in
 		// Reconcile: convergence inside this window can only come from the
 		// Kafka watch enqueue, not from a periodic requeue.
 		Eventually(func() string {
@@ -309,7 +309,7 @@ var _ = Describe("Kafka CR watch pipeline (T-2)", func() {
 		createKafkaWithStatus(unrelatedKafka, fmt.Sprintf("%s-kafka-bootstrap.%s.svc:9192", unrelatedKafka, specNamespace))
 
 		By("asserting the unrelated CR's Deployment is not reconciled")
-		// The 3s window is far below the 60s H-3 requeue, so the assertion is
+		// The 3s window is far below the 60s  requeue, so the assertion is
 		// not masked by a periodic pass; a watch mapper that matched on any
 		// Kafka event would enqueue and rewrite the env in this window.
 		Consistently(func() string {

@@ -69,7 +69,7 @@ func newTestKafkaCR(name, namespace string) *kafka.Kafka {
 
 // TestHTTPSMultiReplicaValidationError is a table-driven test for the
 // unsupported-combination guard: multi-replica HTTPS is rejected until a
-// secure per-pod identity/trust model exists (H-4), while single-replica
+// secure per-pod identity/trust model exists, while single-replica
 // HTTPS and multi-replica plaintext stay valid.
 func TestHTTPSMultiReplicaValidationError(t *testing.T) {
 	cases := []struct {
@@ -215,7 +215,7 @@ func TestUpdateExistingDeploymentBootstrapDrift(t *testing.T) {
 	})
 }
 
-// TestUpdateExistingDeploymentConfigOverriddenEventSpam covers B2: the
+// TestUpdateExistingDeploymentConfigOverriddenEventSpam covers the
 // ConfigKeyOverridden Warning events must be emitted only when the
 // deployment spec actually changed, not on every reconcile. A CR with
 // reserved spec.configuration keys is reconciled repeatedly against a
@@ -290,7 +290,7 @@ func TestUpdateExistingDeploymentConfigOverriddenEventSpam(t *testing.T) {
 	t.Run("zero events when the spec hash is unchanged", func(t *testing.T) {
 		r, dep := newReconciler(newDeployment(desiredHash))
 		// Several steady-state reconciles: this is exactly the spam pattern
-		// B2 removes — every reconcile rebuilds the desired spec and used to
+		//  removes — every reconcile rebuilds the desired spec and used to
 		// emit one Warning per reserved key.
 		for i := 0; i < 3; i++ {
 			_, specChanged, err := r.updateExistingDeployment(inst, ctx, logger, dep)
@@ -336,7 +336,7 @@ func TestUpdateExistingDeploymentConfigOverriddenEventSpam(t *testing.T) {
 	})
 }
 
-// TestUpdateExistingDeploymentPreservesManualReplicas covers B6: a spec
+// TestUpdateExistingDeploymentPreservesManualReplicas covers a spec
 // change must not reset a manually scaled Deployment. The CR exposes no
 // replicas field, so the operator never desires a specific replica count and
 // the live Spec.Replicas (set by `kubectl scale`) must survive the update;
@@ -429,7 +429,7 @@ func TestUpdateExistingDeploymentPreservesManualReplicas(t *testing.T) {
 	})
 }
 
-// TestBuildDeploymentSpecReplicas covers B20: the desired replica count from
+// TestBuildDeploymentSpecReplicas covers the desired replica count from
 // spec.replicas must be propagated to the Deployment, with an unset value
 // defaulting to 1 (the Deployment API default, so CRs created before the
 // field existed behave unchanged).
@@ -477,9 +477,9 @@ func TestBuildDeploymentSpecReplicas(t *testing.T) {
 	})
 }
 
-// TestUpdateExistingDeploymentAppliesCRReplicas covers B20: when the CR sets
+// TestUpdateExistingDeploymentAppliesCRReplicas covers when the CR sets
 // spec.replicas, the desired replica count must win over a manually scaled
-// Deployment on a spec change. The B6 preservation applies only when the CR
+// Deployment on a spec change. The  preservation applies only when the CR
 // leaves replicas unset.
 func TestUpdateExistingDeploymentAppliesCRReplicas(t *testing.T) {
 	scheme := runtime.NewScheme()
@@ -506,7 +506,7 @@ func TestUpdateExistingDeploymentAppliesCRReplicas(t *testing.T) {
 		},
 		Spec: apps.DeploymentSpec{
 			// Operator-created deployments carry the stable identity selector
-			// (F1); without it updateExistingDeployment would treat this
+			// Without it updateExistingDeployment would treat this
 			// fixture as a legacy selector and migrate it.
 			Selector: &metav1.LabelSelector{MatchLabels: selectorLabelsForStrimziSchemaRegistryOperator(inst.Name)},
 			// A manual `kubectl scale` left the Deployment at 5 replicas.
@@ -535,7 +535,7 @@ func TestUpdateExistingDeploymentAppliesCRReplicas(t *testing.T) {
 	}
 }
 
-// TestSelectorLabelsInvariance covers F1: the Deployment selector must be
+// TestSelectorLabelsInvariance covers the Deployment selector must be
 // built from stable identity labels only. app.kubernetes.io/version is
 // derived from the image tag and strimzi.io/cluster from the CR label; both
 // are mutable while the selector field is immutable at the API server, so the
@@ -577,7 +577,7 @@ func TestSelectorLabelsInvariance(t *testing.T) {
 	}
 }
 
-// TestBuildDeploymentSpecStableSelector covers F1: buildDeploymentSpec must
+// TestBuildDeploymentSpecStableSelector covers buildDeploymentSpec must
 // place the stable identity subset in Selector.MatchLabels while the pod
 // template keeps the full merged label set (the selector must stay contained
 // in the pod labels so matching holds).
@@ -620,7 +620,7 @@ func TestBuildDeploymentSpecStableSelector(t *testing.T) {
 	}
 }
 
-// TestUpdateExistingDeploymentRecreatesLegacySelector covers the F1
+// TestUpdateExistingDeploymentRecreatesLegacySelector covers the
 // migration: a Deployment whose selector predates the stable-selector fix
 // cannot be updated in place (the selector field is immutable), so
 // updateExistingDeployment must delete and re-create it via the
@@ -778,8 +778,8 @@ func TestUpdateExistingDeploymentRecreatesLegacySelector(t *testing.T) {
 
 // TestCRDManifestSchemaContracts guards the CRD contracts the operator relies
 // on: the generated CRD must expose spec.replicas as optional with no default
-// (H-1: an omitted value means "unpinned", so manual scaling survives) and
-// the spec.heapopts pattern marker (F7). Reading the generated manifest keeps
+// (an omitted value means "unpinned", so manual scaling survives) and
+// the spec.heapopts pattern marker. Reading the generated manifest keeps
 // the regeneration step honest — dropping the markers from the type would fail
 // here.
 //
@@ -1002,7 +1002,7 @@ func TestComputeSpecHash(t *testing.T) {
 		}
 	})
 
-	// B5 regression test: Template changes must affect the hash
+	//  regression test: Template changes must affect the hash
 	t.Run("different Template produces different hash", func(t *testing.T) {
 		inst1 := newTestInstance()
 		inst1.Spec.Template = corev1.PodTemplateSpec{
@@ -1061,7 +1061,7 @@ func TestComputeSpecHash(t *testing.T) {
 		}
 	})
 
-	// T4: Template env var changes must affect the hash
+	// Template env var changes must affect the hash
 	t.Run("different Template env vars produces different hash", func(t *testing.T) {
 		inst1 := newTestInstance()
 		inst1.Spec.Template = corev1.PodTemplateSpec{
@@ -1099,7 +1099,7 @@ func TestComputeSpecHash(t *testing.T) {
 		}
 	})
 
-	// B20: replicas must participate in the hash so a replica change triggers
+	// replicas must participate in the hash so a replica change triggers
 	// a deployment update, while an explicit 1 and an unset replicas (both
 	// meaning 1) must hash identically to avoid a spurious rollout.
 	t.Run("replicas: explicit one matches unset and two changes the hash", func(t *testing.T) {
@@ -1317,7 +1317,7 @@ func TestComputeSpecHash(t *testing.T) {
 	// default test instance must not change unless the hashing scheme is
 	// deliberately changed. The value exceeds math.MaxUint32, which also
 	// proves the former FNV-32 digest is gone. The digest changed when
-	// spec.replicas joined the hashed inputs (B20) and again when Service
+	// spec.replicas joined the hashed inputs and again when Service
 	// metadata and NetworkPolicy enablement left the hashed inputs — a
 	// one-time rewrite of every stored hash that triggers a single rollout on
 	// operator upgrade.
@@ -1329,7 +1329,7 @@ func TestComputeSpecHash(t *testing.T) {
 	})
 }
 
-// TestGetStrimziClusterName covers T3: verify that getStrimziClusterName
+// TestGetStrimziClusterName covers verify that getStrimziClusterName
 // handles nil labels, missing label, empty label, and valid label correctly.
 func TestGetStrimziClusterName(t *testing.T) {
 	t.Run("nil labels returns error", func(t *testing.T) {
@@ -1408,7 +1408,7 @@ func TestGetStrimziClusterName(t *testing.T) {
 	})
 }
 
-// TestCreateTLSSecretRecordsCAVersion covers F2: the operator-managed -tls
+// TestCreateTLSSecretRecordsCAVersion covers the operator-managed -tls
 // secret must record the signing cluster CA cert secret's resourceVersion so
 // handleTLSCertExpiry can detect a cluster CA rotation in every auth mode.
 func TestCreateTLSSecretRecordsCAVersion(t *testing.T) {
@@ -1457,7 +1457,7 @@ func TestCreateTLSSecretRecordsCAVersion(t *testing.T) {
 	}
 }
 
-// TestHandleTLSCertExpiryRenewsOnCAChange covers F2: the REST API TLS
+// TestHandleTLSCertExpiryRenewsOnCAChange covers the REST API TLS
 // certificate must be renewed when the cluster CA rotates, in any auth mode,
 // even while the certificate itself is far from expiry; the deployment rolls
 // via the tlsVersion pod-template annotation. When the recorded CA version
@@ -2120,7 +2120,7 @@ func TestBuildDeploymentSpecResourceDefaults(t *testing.T) {
 // and a shallow pod-template copy would share the Containers slice backing
 // array (and resource maps) with the cached object, letting the env, resource
 // and probe mutations below corrupt it for subsequent reconciles. The
-// user-supplied template fields (B3 merge inputs) must also stay pristine.
+// user-supplied template fields ( merge inputs) must also stay pristine.
 func TestBuildDeploymentSpecDoesNotMutateInput(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = strimziregistryoperatorv1beta1.AddToScheme(scheme)
@@ -2163,7 +2163,7 @@ func TestBuildDeploymentSpecDoesNotMutateInput(t *testing.T) {
 	}
 }
 
-// TestBuildDeploymentSpecDeclaresContainerPort covers B19: the Schema
+// TestBuildDeploymentSpecDeclaresContainerPort covers the Schema
 // Registry listener port must be declared in the container spec (the Service
 // targetPort and the probes reference the numeric port), with the name
 // matching the Service port name (http/https), and user-declared ports from
@@ -2244,7 +2244,7 @@ func TestBuildDeploymentSpecDeclaresContainerPort(t *testing.T) {
 	})
 }
 
-// TestMergeEnvVars is a table-driven test for the B3 env merge: the
+// TestMergeEnvVars is a table-driven test for the  env merge: the
 // operator-managed env comes first and wins on name conflicts, user-only vars
 // are appended in their original order, duplicates inside the user list are
 // collapsed, and empty inputs merge without allocating surprises.
@@ -2311,7 +2311,7 @@ func TestMergeEnvVars(t *testing.T) {
 	}
 }
 
-// TestMergeVolumes covers the B3 volume merge: operator volumes come first
+// TestMergeVolumes covers the  volume merge: operator volumes come first
 // and win on name conflicts; user volumes are appended in order; duplicates
 // inside the user list collapse.
 func TestMergeVolumes(t *testing.T) {
@@ -2357,7 +2357,7 @@ func TestMergeVolumes(t *testing.T) {
 	}
 }
 
-// TestMergeVolumeMounts covers the B3 mount merge: operator mounts win on
+// TestMergeVolumeMounts covers the  mount merge: operator mounts win on
 // both name and mount-path conflicts; user-only mounts are appended.
 func TestMergeVolumeMounts(t *testing.T) {
 	mnt := func(name, path string) corev1.VolumeMount {
@@ -2420,7 +2420,7 @@ func TestMergeVolumeMounts(t *testing.T) {
 }
 
 // TestBuildDeploymentSpecMergesUserTemplateFields is the end-to-end check for
-// B3: user-provided env vars, volumes, mounts, labels and annotations in
+// user-provided env vars, volumes, mounts, labels and annotations in
 // spec.template survive buildDeploymentSpec, operator-managed values win on
 // conflicts, and the output is deterministic across calls (spec-hash
 // semantics stay stable).
@@ -2570,7 +2570,7 @@ func TestBuildDeploymentSpecMergesUserTemplateFields(t *testing.T) {
 // Deployment with zero replicas (as observed immediately after creation) must
 // not be reported as Ready, partial readiness must report NotReady, a
 // scale-down in progress (surplus replicas still running) must not report
-// Ready prematurely (B14), a rollout still replacing pods (UpdatedReplicas
+// Ready prematurely, a rollout still replacing pods (UpdatedReplicas
 // below the desired count) must not report Ready, and a generation the
 // Deployment controller has not observed yet must not report Ready.
 func TestReadyCondition(t *testing.T) {
@@ -2591,7 +2591,7 @@ func TestReadyCondition(t *testing.T) {
 		{name: "2/2 replicas is Ready", desiredReplicas: 2, replicas: 2, readyReplicas: 2, updatedReplicas: 2, depGeneration: 1, observedGen: 1, wantStatus: metav1.ConditionTrue, wantReason: "Ready", wantObservedGen: 7},
 		{name: "1/1 replica is Ready", desiredReplicas: 1, replicas: 1, readyReplicas: 1, updatedReplicas: 1, depGeneration: 1, observedGen: 1, wantStatus: metav1.ConditionTrue, wantReason: "Ready", wantObservedGen: 7},
 		{name: "0 ready of 1 replica is NotReady", desiredReplicas: 1, replicas: 1, readyReplicas: 0, updatedReplicas: 1, depGeneration: 1, observedGen: 1, wantStatus: metav1.ConditionFalse, wantReason: "NotReady", wantObservedGen: 7},
-		// B14: during a scale-down from 3 to 1 the old replicas are still
+		// during a scale-down from 3 to 1 the old replicas are still
 		// running and ready; the deployment has not converged on the desired
 		// count and must not be reported as Ready.
 		{name: "scale-down in progress (3 running/ready, 1 desired) is NotReady", desiredReplicas: 1, replicas: 3, readyReplicas: 3, updatedReplicas: 1, depGeneration: 1, observedGen: 1, wantStatus: metav1.ConditionFalse, wantReason: "NotReady", wantObservedGen: 7},
@@ -3230,7 +3230,7 @@ func TestBuildNetworkPolicy(t *testing.T) {
 	}
 }
 
-// TestReconcileNetworkPolicyPreservesAnnotations covers B8: updating an
+// TestReconcileNetworkPolicyPreservesAnnotations covers updating an
 // existing NetworkPolicy must not wipe annotations set on it. The operator
 // never sets annotations and the desired spec carries none, so the previous
 // existing.Annotations = desired.Annotations assignment destroyed any
@@ -3396,10 +3396,10 @@ func TestReconcileNetworkPolicyDisableDeletesExisting(t *testing.T) {
 // TestNetworkPoliciesEqual pins the drift comparison used by
 // reconcileNetworkPolicy. Spec and labels are operator-managed and must match;
 // annotations are user-managed (the operator never sets them and preserves the
-// existing ones on update, B8), so an annotations-only difference must still
+// existing ones on update,), so an annotations-only difference must still
 // report equal. A naive reflect.DeepEqual on the whole object would fail this
 // case and cause an Update on every reconcile, wiping nothing but churning the
-// object (and defeating the B8 preservation test's intent).
+// object (and defeating the  preservation test's intent).
 func TestNetworkPoliciesEqual(t *testing.T) {
 	newPolicy := func() *networkingv1.NetworkPolicy {
 		return &networkingv1.NetworkPolicy{
@@ -3508,7 +3508,7 @@ func TestReconcileNetworkPolicyGetBootstrapError(t *testing.T) {
 	}
 }
 
-// TestGetKafkaBootstrapServersError covers B10: the bootstrap lookup error
+// TestGetKafkaBootstrapServersError covers the bootstrap lookup error
 // must be actionable — it names the requested listener, the Kafka cluster
 // and the requesting CR, and lists the listeners the Kafka CR exposes.
 func TestGetKafkaBootstrapServersError(t *testing.T) {
@@ -3582,7 +3582,7 @@ func TestGetKafkaBootstrapServersError(t *testing.T) {
 	})
 }
 
-// TestReconcileSkipsInvalidClientAuthCombination covers B12: when
+// TestReconcileSkipsInvalidClientAuthCombination covers when
 // spec.clientauth is enabled without spec.securehttp, reconciliation is
 // skipped and a previously created Deployment keeps serving unreconciled.
 // The skip must be announced with a ReconciliationSkipped Warning event so
@@ -3680,7 +3680,7 @@ func TestRemoveManagedFinalizers(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = strimziregistryoperatorv1beta1.AddToScheme(scheme)
 
-	// H-2: the operator no longer adds a finalizer (owner references already
+	// the operator no longer adds a finalizer (owner references already
 	// garbage-collect the managed resources), but it must strip the no-op
 	// finalizers left by older releases so upgraded CRs can be deleted.
 	t.Run("legacy finalizer is removed without adding the current one", func(t *testing.T) {
@@ -4055,7 +4055,7 @@ func TestMapStrimziResourceToRequests(t *testing.T) {
 // the periodic recheck scheduling:
 //   - with the default threshold a freshly generated one-year certificate is
 //     not renewed but a standing requeue interval is returned, so the expiry
-//     keeps being checked even when no watch event ever fires (B1);
+//     keeps being checked even when no watch event ever fires;
 //   - a certificate inside the renewal window (threshold forced larger than
 //     its validity, or an actually expired certificate) is renewed in place
 //     and the deployment is rolled via the tlsVersion pod-template
@@ -4085,7 +4085,7 @@ func TestHandleTLSCertExpiry(t *testing.T) {
 	inst.Labels = map[string]string{"strimzi.io/cluster": cluster}
 
 	// The -tls secret records the signing CA cert secret's resourceVersion
-	// (F2); the fixtures pin both sides to "1000" so the expiry-based
+	// The fixtures pin both sides to "1000" so the expiry-based
 	// subtests below exercise the expiry path, not a CA change.
 	caCertSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: cluster + clusterCASuffix, Namespace: inst.Namespace, ResourceVersion: "1000"},
@@ -4144,7 +4144,7 @@ func TestHandleTLSCertExpiry(t *testing.T) {
 		if result.RequeueAfter != 0 {
 			t.Errorf("expected no immediate requeue for a valid certificate, got %v", result.RequeueAfter)
 		}
-		// B1: a valid certificate must still schedule the periodic recheck
+		// a valid certificate must still schedule the periodic recheck
 		// so the renewal fires on time without any watch event.
 		if recheck != tlsCertRecheckInterval {
 			t.Errorf("expected the standing recheck interval %v, got %v", tlsCertRecheckInterval, recheck)
@@ -4247,7 +4247,7 @@ func TestHandleTLSCertExpiry(t *testing.T) {
 	})
 
 	t.Run("certificate expiring exactly at the renewal threshold is renewed", func(t *testing.T) {
-		// U-15 boundary: the renewal condition is time.Until(notAfter) <=
+		//  boundary: the renewal condition is time.Until(notAfter) <=
 		// tlsCertRenewalThreshold, so a certificate whose remaining lifetime
 		// EQUALS the threshold must be renewed, not skipped. A strict <
 		// comparison would leave such a certificate un-renewed until the
@@ -4353,7 +4353,7 @@ func TestHandleTLSCertExpiry(t *testing.T) {
 		if result.RequeueAfter != 0 {
 			t.Errorf("expected no requeue for a custom TLS secret, got %v", result.RequeueAfter)
 		}
-		// B1: a user-managed TLS secret is never expiry-checked by the
+		// a user-managed TLS secret is never expiry-checked by the
 		// operator, so no periodic requeue may be forced.
 		if recheck != 0 {
 			t.Errorf("expected no periodic recheck for a custom TLS secret, got %v", recheck)
@@ -4361,7 +4361,7 @@ func TestHandleTLSCertExpiry(t *testing.T) {
 	})
 
 	t.Run("malformed managed keystore is regenerated in place and rolled", func(t *testing.T) {
-		// H-2: a -tls secret whose tls-keystore.jks does not decode must be
+		// a -tls secret whose tls-keystore.jks does not decode must be
 		// regenerated in place (not logged and skipped until the next source
 		// rotation), and the Deployment rolled exactly so the JVM reloads it.
 		malformed := &corev1.Secret{
@@ -4415,7 +4415,7 @@ func TestHandleTLSCertExpiry(t *testing.T) {
 	})
 
 	t.Run("already-expired certificate is renewed with the default threshold", func(t *testing.T) {
-		// B1 failure path: with the default 30-day threshold, a certificate
+		//  failure path: with the default 30-day threshold, a certificate
 		// whose NotAfter is already in the past must enter the renewal
 		// branch immediately (time.Until(notAfter) <= threshold), instead
 		// of being skipped until some watch event fires.
@@ -4478,7 +4478,7 @@ func TestHandleTLSCertExpiry(t *testing.T) {
 }
 
 // TestCertRecheckInterval is a table-driven test for the periodic recheck
-// scheduling helper (B1): the standing interval applies while the renewal
+// scheduling helper: the standing interval applies while the renewal
 // window is further away than the interval; the recheck shortens to the time
 // until the window opens when that is sooner; expired or in-window
 // certificates fall through to the renewal path so the helper is not used
@@ -4526,7 +4526,7 @@ func TestCertRecheckInterval(t *testing.T) {
 			wantExact: true,
 		},
 		{
-			// U-16 boundary: untilWindow == the standing interval exactly.
+			//  boundary: untilWindow == the standing interval exactly.
 			// The shortening branch requires untilWindow < interval, so the
 			// standing interval must be returned unchanged (no off-by-one
 			// shortening to a value one tick below the standing interval).
@@ -4992,7 +4992,7 @@ func TestIsStaleDerivedJKSSecret(t *testing.T) {
 	}
 }
 
-// TestImageVersionLabel covers F3: the app.kubernetes.io/version label is
+// TestImageVersionLabel covers the app.kubernetes.io/version label is
 // derived from the substring after the last ':' of the image reference. A
 // digest-pinned image (image@sha256:<64 hex chars>) yields a 64-character
 // value that exceeds the 63-character Kubernetes label limit, so the digest
@@ -5028,7 +5028,7 @@ func TestImageVersionLabel(t *testing.T) {
 	}
 }
 
-// TestReconcileServiceOwnership covers F5: a pre-existing Service named after
+// TestReconcileServiceOwnership covers a pre-existing Service named after
 // the CR must not be silently taken over. A Service controlled by another
 // controller is a hard conflict: reconciliation fails with a ReconcileError
 // and the Service is left untouched. An unowned Service is adopted (the
@@ -5257,7 +5257,7 @@ func TestReconcileServiceOwnership(t *testing.T) {
 	})
 }
 
-// TestReconcileUpdatesInstanceCountGaugeOnCreatePath covers F6: the
+// TestReconcileUpdatesInstanceCountGaugeOnCreatePath covers the
 // instance-count gauge must already reflect the instance count on the
 // early-return paths (after the Deployment/Service create or update), not
 // only on the final reconcile path, so it is correct on the first reconcile.
