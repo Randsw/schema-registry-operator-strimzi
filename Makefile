@@ -131,12 +131,11 @@ vet: ## Run go vet against code.
 #     and is covered by cmd/main_test.go.
 #
 # The filtered project coverage is then gated by hack/coverage-gate.sh.
-# COVERAGE_THRESHOLD is the Phase 3 target: raised from 84.0 after the T-3,
-# T-6, T-7 and T-10 additions landed. It leaves ~0.5 points of headroom below
-# the measured post-Phase-3 filtered coverage (85.5%). Coverage variance on a
-# green suite is negligible, so that margin fails genuine regressions without
-# making CI flaky. Override deliberately, e.g.
-# `make test COVERAGE_THRESHOLD=84.0`.
+# COVERAGE_THRESHOLD stays at the 85% gate floor; measured filtered coverage
+# is 86.4% after the Phase 5 refactors, leaving headroom for coverage variance
+# while failing genuine regressions. Per-package floors and the per-function
+# Reconcile floor below guard the largest or most critical code independently.
+# Override deliberately, e.g. `make test COVERAGE_THRESHOLD=84.0`.
 COVERAGE_THRESHOLD ?= 85.0
 
 # Per-package floors guard the two largest hand-written packages independently
