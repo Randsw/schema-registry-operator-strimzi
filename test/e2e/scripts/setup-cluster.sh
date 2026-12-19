@@ -37,6 +37,11 @@ helm upgrade --install --wait --timeout 15m --atomic \
   --version "$STRIMZI_VERSION" \
   --set replicas=1
 
+if [ "${STRIMZI_ONLY:-false}" = "true" ]; then
+  echo ">>> Strimzi operator-only setup complete (Kafka deployment skipped)"
+  exit 0
+fi
+
 echo ">>> Deploying Kafka cluster for scenario '$SCENARIO'"
 kubectl apply -n "$NAMESPACE" -f "$MANIFEST_DIR/kafka-$SCENARIO.yaml"
 
