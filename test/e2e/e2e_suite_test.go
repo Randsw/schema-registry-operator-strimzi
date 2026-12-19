@@ -32,6 +32,10 @@ limitations under the License.
 //	E2E_NAMESPACE        - namespace of the Kafka cluster and Schema Registry (default "kafka")
 //	E2E_CLUSTER_NAME     - Strimzi Kafka cluster name (default "kafka-cluster")
 //	E2E_REGISTRY_NAME    - StrimziSchemaRegistry CR name (default "confluent-schema-registry")
+//	E2E_ACL_SCENARIO     - "true" in the SASL_SSL job to run the insufficient-ACL scenario
+//	E2E_CERT_MANAGER     - "true" in the cert-manager job (cert-manager installed before the operator)
+//	E2E_ORDERING_SCENARIO - "true" in the job that installs the CR before Kafka
+//	E2E_NETWORKPOLICY_SCENARIO - "true" in the default-deny/custom-DNS NetworkPolicy job
 //
 // The required infrastructure (Strimzi operator, Kafka cluster with the
 // scenario listener, registry-schemas topic, KafkaUser) is deployed by

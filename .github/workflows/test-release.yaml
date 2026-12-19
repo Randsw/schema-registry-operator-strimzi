@@ -542,7 +542,11 @@ jobs:
           run: ./test/e2e/scripts/setup-cluster.sh plaintext
         - name: Install ssr-operator
           run: |
-            helm install --wait --timeout 10m --namespace kafka --create-namespace               ssr-operator ./helm-chart/ssr-operator               --set image.repository=ssr-operator               --set image.tag=e2e               --set image.pullPolicy=IfNotPresent
+            helm install --wait --timeout 10m --namespace kafka --create-namespace \
+              ssr-operator ./helm-chart/ssr-operator \
+              --set image.repository=ssr-operator \
+              --set image.tag=e2e \
+              --set image.pullPolicy=IfNotPresent
         - name: Run default-deny NetworkPolicy e2e
           env:
             E2E_NETWORKPOLICY_SCENARIO: "true"
