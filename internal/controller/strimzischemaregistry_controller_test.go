@@ -260,13 +260,23 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 
-			By("Reconciling should fail because Kafka cluster is not found")
+			By("Reconciling should wait because the Kafka cluster is not found")
 			controllerReconciler := &StrimziSchemaRegistryReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			_, err = controllerReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
-			Expect(err).To(HaveOccurred())
+			result, err := controllerReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(30 * time.Second))
+
+			instance := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
+			Expect(k8sClient.Get(ctx, typeNamespacedName, instance)).To(Succeed())
+			Expect(instance.Status.Status).To(Equal("NotReady"))
+			ready := meta.FindStatusCondition(instance.Status.Conditions, "Ready")
+			Expect(ready).NotTo(BeNil())
+			Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+			Expect(ready.Reason).To(Equal("DependencyNotReady"))
+			Expect(ready.Message).To(ContainSubstring("not found"))
 		})
 
-		It("should return an error when KafkaUser secret is missing", func() {
+		It("should wait when the KafkaUser secret is missing", func() {
 			const SchemaRegistryName = "test-err-no-user-secret"
 			namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName}}
 			typeNamespacedName := types.NamespacedName{Name: SchemaRegistryName, Namespace: SchemaRegistryName}
@@ -304,8 +314,11 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 					Kafka: &kafka.KafkaClusterSpec{
 						Authorization: &kafka.KafkaAuthorization{SuperUsers: []string{"CN=root"}, Type: kafka.KafkaAuthorizationType(kafka.SIMPLE_KAFKAUSERAUTHORIZATIONTYPE)},
 						Config:        kafka.MapStringObject{"apple": 5},
-						Listeners:     []kafka.GenericKafkaListener{{Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE}},
-						Version:       "4.1.0",
+						Listeners: []kafka.GenericKafkaListener{{
+							Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE,
+							Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE},
+						}},
+						Version: "4.1.0",
 					},
 				},
 			}
@@ -335,13 +348,23 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 
-			By("Reconciling should fail because KafkaUser secret is not found")
+			By("Reconciling should wait because the KafkaUser secret is not found")
 			controllerReconciler := &StrimziSchemaRegistryReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			_, err = controllerReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
-			Expect(err).To(HaveOccurred())
+			result, err := controllerReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(30 * time.Second))
+
+			instance := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
+			Expect(k8sClient.Get(ctx, typeNamespacedName, instance)).To(Succeed())
+			Expect(instance.Status.Status).To(Equal("NotReady"))
+			ready := meta.FindStatusCondition(instance.Status.Conditions, "Ready")
+			Expect(ready).NotTo(BeNil())
+			Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+			Expect(ready.Reason).To(Equal("DependencyNotReady"))
+			Expect(ready.Message).To(ContainSubstring("KafkaUser"))
 		})
 
-		It("should return an error when cluster CA secret is missing", func() {
+		It("should wait when the cluster CA secret is missing", func() {
 			const SchemaRegistryName = "test-err-no-ca-secret"
 			namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: SchemaRegistryName}}
 			typeNamespacedName := types.NamespacedName{Name: SchemaRegistryName, Namespace: SchemaRegistryName}
@@ -379,8 +402,11 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 					Kafka: &kafka.KafkaClusterSpec{
 						Authorization: &kafka.KafkaAuthorization{SuperUsers: []string{"CN=root"}, Type: kafka.KafkaAuthorizationType(kafka.SIMPLE_KAFKAUSERAUTHORIZATIONTYPE)},
 						Config:        kafka.MapStringObject{"apple": 5},
-						Listeners:     []kafka.GenericKafkaListener{{Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE}},
-						Version:       "4.1.0",
+						Listeners: []kafka.GenericKafkaListener{{
+							Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE,
+							Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE},
+						}},
+						Version: "4.1.0",
 					},
 				},
 			}
@@ -409,10 +435,20 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 
-			By("Reconciling should fail because cluster CA secret is not found")
+			By("Reconciling should wait because the cluster CA secret is not found")
 			controllerReconciler := &StrimziSchemaRegistryReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			_, err = controllerReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
-			Expect(err).To(HaveOccurred())
+			result, err := controllerReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(30 * time.Second))
+
+			instance := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
+			Expect(k8sClient.Get(ctx, typeNamespacedName, instance)).To(Succeed())
+			Expect(instance.Status.Status).To(Equal("NotReady"))
+			ready := meta.FindStatusCondition(instance.Status.Conditions, "Ready")
+			Expect(ready).NotTo(BeNil())
+			Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+			Expect(ready.Reason).To(Equal("DependencyNotReady"))
+			Expect(ready.Message).To(ContainSubstring("cluster CA"))
 		})
 	})
 
@@ -2068,11 +2104,20 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
-		It("should return a clear validation error", func() {
+		It("should report the auth-type mismatch as terminal InvalidSpec", func() {
 			controllerReconciler := &StrimziSchemaRegistryReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("requires a KafkaUser with scram-sha-512 authentication"))
+			result, err := controllerReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
+			Expect(err).NotTo(HaveOccurred(), "a wrong KafkaUser authentication type is permanent user configuration, not a retried error")
+			Expect(result.RequeueAfter).To(Equal(time.Duration(0)))
+
+			instance := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
+			Expect(k8sClient.Get(ctx, typeNamespacedName, instance)).To(Succeed())
+			Expect(instance.Status.Status).To(Equal("InvalidSpec"))
+			ready := meta.FindStatusCondition(instance.Status.Conditions, "Ready")
+			Expect(ready).NotTo(BeNil())
+			Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+			Expect(ready.Reason).To(Equal("InvalidKafkaAuth"))
+			Expect(ready.Message).To(ContainSubstring("requires a KafkaUser with scram-sha-512 authentication"))
 		})
 	})
 
@@ -3235,10 +3280,11 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 		})
 
-		It("should set Ready=False with the ReconcileError reason and the error message", func() {
+		It("should set Ready=False with the DependencyNotReady reason and requeue", func() {
 			controllerReconciler := &StrimziSchemaRegistryReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
-			Expect(err).To(HaveOccurred())
+			result, err := controllerReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(30 * time.Second))
 
 			instance := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
 			Expect(k8sClient.Get(ctx, typeNamespacedName, instance)).To(Succeed())
@@ -3246,9 +3292,9 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 			cond := meta.FindStatusCondition(instance.Status.Conditions, "Ready")
 			Expect(cond).NotTo(BeNil())
 			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-			Expect(cond.Reason).To(Equal("ReconcileError"))
+			Expect(cond.Reason).To(Equal("DependencyNotReady"))
 			Expect(cond.Message).To(ContainSubstring("KafkaUser"))
-			Expect(instance.Status.Status).To(Equal("ReconcileError"))
+			Expect(instance.Status.Status).To(Equal("NotReady"))
 
 			By("Verifying no Deployment was created")
 			deployment := &appsv1.Deployment{}

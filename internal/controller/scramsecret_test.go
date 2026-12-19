@@ -139,17 +139,18 @@ var _ = Describe("Reconcile with a missing KafkaUser SCRAM credential secret (C-
 		reconciler := &StrimziSchemaRegistryReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
 
 		By("reconciling while the credentials secret is missing")
-		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: registryKey})
-		Expect(err).To(HaveOccurred())
+		result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: registryKey})
+		Expect(err).NotTo(HaveOccurred(), "a missing KafkaUser secret is a dependency wait, not a reconcile error")
+		Expect(result.RequeueAfter).To(Equal(30 * time.Second))
 
-		By("asserting the failure is surfaced on the CR status")
+		By("asserting the dependency wait is surfaced on the CR status")
 		instance := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
 		Expect(k8sClient.Get(ctx, registryKey, instance)).To(Succeed())
-		Expect(instance.Status.Status).To(Equal("ReconcileError"))
+		Expect(instance.Status.Status).To(Equal("NotReady"))
 		ready := meta.FindStatusCondition(instance.Status.Conditions, "Ready")
 		Expect(ready).NotTo(BeNil(), "expected a Ready condition on the CR")
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-		Expect(ready.Reason).To(Equal("ReconcileError"))
+		Expect(ready.Reason).To(Equal("DependencyNotReady"))
 		Expect(ready.Message).To(ContainSubstring(registryName))
 
 		By("asserting no half-configured Deployment or Service was rolled out")
@@ -187,14 +188,16 @@ var _ = Describe("Reconcile with a missing KafkaUser SCRAM credential secret (C-
 			return ""
 		}, 30*time.Second, 250*time.Millisecond).Should(Equal(registryName))
 
-		By("asserting the status leaves the error state")
+		By("asserting the status leaves the dependency-not-ready state")
 		Eventually(func(g Gomega) string {
 			_, reconcileErr := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: registryKey})
 			g.Expect(reconcileErr).NotTo(HaveOccurred())
 
 			current := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
 			g.Expect(k8sClient.Get(ctx, registryKey, current)).To(Succeed())
-			return current.Status.Status
-		}, 30*time.Second, 250*time.Millisecond).ShouldNot(Equal("ReconcileError"))
+			ready := meta.FindStatusCondition(current.Status.Conditions, "Ready")
+			g.Expect(ready).NotTo(BeNil())
+			return ready.Reason
+		}, 30*time.Second, 250*time.Millisecond).ShouldNot(Equal("DependencyNotReady"))
 	})
 })

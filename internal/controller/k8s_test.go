@@ -3599,6 +3599,7 @@ func TestReconcileSkipsInvalidClientAuthCombination(t *testing.T) {
 	inst := newTestInstance()
 	inst.Spec.ClientAuth = true
 	inst.Spec.SecureHTTP = false
+	inst.Labels = map[string]string{strimziClusterLabel: "kafka-cluster"}
 
 	client := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(inst).
