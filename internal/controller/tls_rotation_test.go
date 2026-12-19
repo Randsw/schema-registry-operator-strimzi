@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -244,7 +243,7 @@ func TestRecreateMissingTLSSecretAnnotationRollout(t *testing.T) {
 	})
 }
 
-// TestHandleTLSCertExpiryRegeneratesIncompleteSecret covers H-2: a managed
+// TestHandleTLSCertExpiryRegeneratesIncompleteSecret covers a managed
 // -tls secret with missing required material must be regenerated in place and
 // rolled, rather than skipped until a source Secret rotates.
 func TestHandleTLSCertExpiryRegeneratesIncompleteSecret(t *testing.T) {
@@ -468,7 +467,7 @@ func TestHandleTLSCertExpiryCASecretNotFound(t *testing.T) {
 	})
 }
 
-// F2: the expiry-based renewal must also work through the full Reconcile entry
+// the expiry-based renewal must also work through the full Reconcile entry
 // point, not only when handleTLSCertExpiry is called directly. This spec pins
 // the renewal threshold, reconciles a SecureHTTP CR with an operator-managed
 // certificate, and asserts the secret is renewed, the Deployment rolls, and a
@@ -497,7 +496,6 @@ var _ = Describe("Operator-managed REST API TLS expiry renewal (F2)", func() {
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		registryKey = types.NamespacedName{Name: registryName, Namespace: namespace.Name}
 		originalThreshold = tlsCertRenewalThreshold
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 	})
 
 	AfterEach(func() {
@@ -511,7 +509,6 @@ var _ = Describe("Operator-managed REST API TLS expiry renewal (F2)", func() {
 			_ = k8sClient.Delete(ctx, found)
 		}
 		_ = k8sClient.Delete(ctx, namespace)
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("renews an expiring certificate and rolls the deployment through Reconcile", func() {

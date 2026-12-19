@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -35,10 +34,10 @@ import (
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
 )
 
-// T-10: deleting a StrimziSchemaRegistry must not depend on a live operator.
-// The no-op finalizer was removed in H-2, so the CR the operator reconciled
+// deleting a StrimziSchemaRegistry must not depend on a live operator.
+// The no-op finalizer was removed in, so the CR the operator reconciled
 // carries no finalizers and the API server deletes it immediately — no
-// reconciliation, no operator restart required. The companion T-9 event
+// reconciliation, no operator restart required. The companion  event
 // contract for the SASL credential roll is locked by
 // TestRecordedEventsCarryNonEmptyAction in events_test.go.
 var _ = Describe("CR deletion without a finalizer (T-10)", func() {
@@ -89,8 +88,6 @@ var _ = Describe("CR deletion without a finalizer (T-10)", func() {
 		}
 		Expect(k8sClient.Status().Update(ctx, created)).To(Succeed())
 
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 		Expect(k8sClient.Create(ctx, &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      registryName,
@@ -110,7 +107,6 @@ var _ = Describe("CR deletion without a finalizer (T-10)", func() {
 
 	AfterEach(func() {
 		_ = k8sClient.Delete(ctx, namespace)
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("finalizes the CR without any operator running", func() {

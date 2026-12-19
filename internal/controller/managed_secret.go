@@ -170,7 +170,7 @@ func validateManagedDerivedJKSSecretData(secret *v1.Secret) error {
 }
 
 // secretDataHash returns the content digest used by rotation and rollout
-// markers. Metadata-only Secret updates leave it unchanged (M-5).
+// markers. Metadata-only Secret updates leave it unchanged.
 func secretDataHash(secret *v1.Secret) string {
 	if secret == nil {
 		return ""
@@ -181,7 +181,7 @@ func secretDataHash(secret *v1.Secret) string {
 // caInputDigest hashes the CA inputs that actually affect signed material:
 // the ca.crt bundle and, when provided, the ca.key. Tracking both means a
 // cert-first or key-first Strimzi publication is observed as a change and
-// cannot strand a certificate signed by the retired key (H-7).
+// cannot strand a certificate signed by the retired key.
 func caInputDigest(certSecret, keySecret *v1.Secret) string {
 	data := map[string][]byte{}
 	if certSecret != nil {

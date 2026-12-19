@@ -30,7 +30,7 @@ import (
 	sigsyaml "sigs.k8s.io/yaml"
 )
 
-// T-11: the kustomize and Helm deployment paths must not silently diverge on
+// the kustomize and Helm deployment paths must not silently diverge on
 // security-relevant fields. The chart and config/ are edited independently;
 // a hardening change landing in only one of them leaves half the installs
 // outside the PSS restricted profile. The source test below is dependency-free

@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"os"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -36,7 +35,7 @@ import (
 	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
 )
 
-// I-1: the KafkaUser secret watch pipeline end to end. The unit tests pin
+// the KafkaUser secret watch pipeline end to end. The unit tests pin
 // the mapper and the rotation handler in isolation; this spec proves the
 // real envtest watch pipeline: bumping the KafkaUser secret's resourceVersion
 // (a SCRAM credential rotation) flows through the Secret watch, the mapper
@@ -139,8 +138,6 @@ var _ = Describe("KafkaUser secret watch pipeline", func() {
 		}
 		Expect(k8sClient.Create(ctx, userSecret)).To(Succeed())
 
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 		By("Creating the StrimziSchemaRegistry CR in SASL_PLAINTEXT mode")
 		resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 			ObjectMeta: metav1.ObjectMeta{
@@ -194,7 +191,6 @@ var _ = Describe("KafkaUser secret watch pipeline", func() {
 			_ = k8sClient.Delete(ctx, found)
 		}
 		_ = k8sClient.Delete(ctx, namespace)
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("updates the saslUserSecretVersion annotation when the KafkaUser secret rotates", func() {
@@ -227,7 +223,7 @@ var _ = Describe("KafkaUser secret watch pipeline", func() {
 	})
 })
 
-// I-2: the spec.service ClusterIP→NodePort transition on a live CR. The unit
+// the spec.service ClusterIP→NodePort transition on a live CR. The unit
 // tests pin createService and mergeServicePorts in isolation; this spec
 // proves the transition through a real reconcile against the envtest API
 // server: the Service is updated in place to NodePort with the pinned port,
@@ -295,8 +291,6 @@ var _ = Describe("Service ClusterIP to NodePort transition", func() {
 		}
 		Expect(k8sClient.Status().Update(ctx, updatedCluster)).To(Succeed())
 
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 		By("Creating the StrimziSchemaRegistry CR with the default ClusterIP Service")
 		resource := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 			ObjectMeta: metav1.ObjectMeta{
@@ -354,7 +348,6 @@ var _ = Describe("Service ClusterIP to NodePort transition", func() {
 			_ = k8sClient.Delete(ctx, found)
 		}
 		_ = k8sClient.Delete(ctx, namespace)
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("transitions the Service to NodePort and preserves the allocation when un-pinned", func() {

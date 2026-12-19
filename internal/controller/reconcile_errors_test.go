@@ -155,7 +155,7 @@ func assertReconcileErrorStatus(t *testing.T, c client.Client,
 	}
 }
 
-// U-2: a Deployment Get failure (a generic API error, not a missing
+// a Deployment Get failure (a generic API error, not a missing
 // dependency) must surface as a returned error, a ReconcileError CR status
 // carrying the message, and a reconcile-error metric increment — not as a
 // silent hot loop.
@@ -189,7 +189,7 @@ func TestReconcileDeploymentGetError(t *testing.T) {
 	assertReconcileErrorStatus(t, c, inst, "injected deployment get failure")
 }
 
-// U-3: a failing Status().Update must propagate the error and increment the
+// a failing Status().Update must propagate the error and increment the
 // reconcile-error metric.
 func TestReconcileStatusUpdateError(t *testing.T) {
 	scheme := newErrorPathScheme()
@@ -222,7 +222,7 @@ func TestReconcileStatusUpdateError(t *testing.T) {
 	}
 }
 
-// U-3: when the ReconcileError status write itself fails, the ORIGINAL
+// when the ReconcileError status write itself fails, the ORIGINAL
 // reconcile error must still be the one returned — the status write failure
 // is logged, never swapped in.
 func TestReconcileErrorStatusWriteFailureDoesNotMaskOriginalError(t *testing.T) {
@@ -266,7 +266,7 @@ func TestReconcileErrorStatusWriteFailureDoesNotMaskOriginalError(t *testing.T) 
 	}
 }
 
-// U-4: a Service Get failure after a successful Deployment reconcile must
+// a Service Get failure after a successful Deployment reconcile must
 // surface as a ReconcileError without writing a partial Service.
 func TestReconcileServiceGetError(t *testing.T) {
 	scheme := newErrorPathScheme()
@@ -328,7 +328,7 @@ func TestReconcileServiceGetError(t *testing.T) {
 	}
 }
 
-// U-5: a NetworkPolicy Create failure on the first reconcile (policy enabled)
+// a NetworkPolicy Create failure on the first reconcile (policy enabled)
 // must surface as a ReconcileError, increment the metric, and emit no events
 // — the failure path has nothing to announce beyond the CR status.
 func TestReconcileNetworkPolicyCreateError(t *testing.T) {

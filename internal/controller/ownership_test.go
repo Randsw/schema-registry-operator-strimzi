@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -64,7 +63,7 @@ func expectControllerOwner(obj client.Object, cr *strimziregistryoperatorv1beta1
 		"blockOwnerDeletion must be set so foreground deletion waits for the owned object")
 }
 
-// T-7: after a full reconcile every operator-managed object must be owned by
+// after a full reconcile every operator-managed object must be owned by
 // the CR (controller reference + live UID). The suite asserts existence and
 // content of these objects but rarely ownership, so a regression that drops
 // SetControllerReference would leak resources after CR deletion without any
@@ -164,12 +163,10 @@ var _ = Describe("Managed object ownership (T-7)", func() {
 		if namespace != nil {
 			_ = k8sClient.Delete(ctx, namespace)
 		}
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("owns the Deployment, Service, NetworkPolicy, -jks and -tls secrets", func() {
 		nsName := newNamespace("test-ownership-generated-tls")
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 
 		createKafka(nsName, "tls", true)
 
@@ -256,7 +253,6 @@ var _ = Describe("Managed object ownership (T-7)", func() {
 
 	It("owns the derived JKS secret converted from a user-provided PEM TLS secret", func() {
 		nsName := newNamespace("test-ownership-user-tls")
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 
 		createKafka(nsName, "plain", false)
 

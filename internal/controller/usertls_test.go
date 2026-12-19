@@ -51,7 +51,7 @@ import (
 // validUserTLSSecretData returns secret data satisfying the PRESENCE part of
 // the user-provided TLS secret contract: a JKS keystore plus both passwords.
 // The keystore bytes are deliberately not decodable; tests that exercise the
-// material validation (H-1) must use validPrebuiltJKSSecretData instead.
+// material validation must use validPrebuiltJKSSecretData instead.
 func validUserTLSSecretData() map[string][]byte {
 	return map[string][]byte{
 		"tls-keystore.jks":  []byte("keystore-bytes"),
@@ -572,7 +572,7 @@ func TestMapSecretToRequests(t *testing.T) {
 		expectRequests(t, reconciler.mapSecretToRequests(ctx, secret), "sr-name")
 	})
 
-	// B11 pre-filters: Secret events are cluster-wide, so irrelevant events
+	//  pre-filters: Secret events are cluster-wide, so irrelevant events
 	// must exit before any CR List call. These subtests count List calls with
 	// a fake-client interceptor.
 	srTLSSuffixed := newTestInstance()
@@ -1798,7 +1798,7 @@ func TestHandleUserTLSSecretRotationPEM(t *testing.T) {
 	})
 }
 
-// TestHandleUserTLSSecretRotationPEM_DerivedSecretError covers the U-10 error
+// TestHandleUserTLSSecretRotationPEM_DerivedSecretError covers the  error
 // branch: when the derived JKS secret regeneration fails (here: the derived
 // secret exists but is controlled by another registry, which
 // ensureDerivedJKSSecret refuses to touch), the error must be propagated and
@@ -1862,7 +1862,7 @@ func TestHandleUserTLSSecretRotationPEM_DerivedSecretError(t *testing.T) {
 	}
 }
 
-// TestHandleUserTLSSecretRotationPEM_LegacyMountMigration covers the U-17
+// TestHandleUserTLSSecretRotationPEM_LegacyMountMigration covers the
 // upgrade-migration branch: the deployment's tlsVersion annotation already
 // matches the user secret version, but the rest-api-tls volume still mounts
 // the legacy derived-secret name. The mounts must be repointed and the pods
@@ -1958,4 +1958,49 @@ func withTLSSecretNameIndex(builder *fake.ClientBuilder) *fake.ClientBuilder {
 			}
 			return []string{cr.Spec.TLSSecretName}
 		})
+}
+
+func TestSecretWatchPredicateManagedDataChange(t *testing.T) {
+	inst := newTestInstance()
+	owned := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            inst.Name + jksSecretSuffix,
+			Namespace:       inst.Namespace,
+			OwnerReferences: []metav1.OwnerReference{testControllerOwnerRef(inst)},
+		},
+		Data: map[string][]byte{"truststore.jks": []byte("original")},
+	}
+	p := secretWatchPredicate()
+
+	metadataOnly := owned.DeepCopy()
+	metadataOnly.Labels = map[string]string{"example.com/changed": "true"}
+	if p.Update(event.UpdateEvent{ObjectOld: owned.DeepCopy(), ObjectNew: metadataOnly}) {
+		t.Error("a metadata-only managed Secret update must not enqueue reconciliation")
+	}
+
+	dataChanged := owned.DeepCopy()
+	dataChanged.Data = map[string][]byte{"truststore.jks": []byte("corrupted")}
+	if !p.Update(event.UpdateEvent{ObjectOld: owned.DeepCopy(), ObjectNew: dataChanged}) {
+		t.Error("a managed Secret data change must enqueue reconciliation so corruption is repaired")
+	}
+
+	ownerStripped := owned.DeepCopy()
+	ownerStripped.OwnerReferences = nil
+	if !p.Update(event.UpdateEvent{ObjectOld: owned.DeepCopy(), ObjectNew: ownerStripped}) {
+		t.Error("an ownership transition on a managed Secret must enqueue reconciliation")
+	}
+
+	if !p.Update(event.UpdateEvent{
+		ObjectOld: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "user-tls", Namespace: inst.Namespace}},
+		ObjectNew: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "user-tls", Namespace: inst.Namespace}},
+	}) {
+		t.Error("uncontrolled user/Strimzi Secret updates must keep flowing")
+	}
+
+	if p.Create(event.CreateEvent{Object: owned.DeepCopy()}) {
+		t.Error("the operator's own managed Secret Create event must stay suppressed")
+	}
+	if !p.Delete(event.DeleteEvent{Object: owned.DeepCopy()}) {
+		t.Error("managed Secret Delete events must flow so the secret is recreated")
+	}
 }

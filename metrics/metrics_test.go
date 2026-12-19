@@ -6,15 +6,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
-// TestRegisterMetricsExposesCorrectedInstanceCountGauge covers B13: the
-// instance-count gauge is registered and exposed under the correctly spelled
-// name strimzi_schema_registry_instance_current_count (the old misspelled
-// strimzi_schema_register_instance_current_count metric was removed).
-//
-// The gauge's set/read-back behavior is deliberately not asserted: that is
-// the Prometheus client library's contract, not the operator's. The operator
-// contract is the registration and the exposed name.
-func TestRegisterMetricsExposesCorrectedInstanceCountGauge(t *testing.T) {
+// TestRegisterMetricsExposesAllMetrics verifies that RegisterMetrics exposes
+// every operator metric under its expected Prometheus name.
+func TestRegisterMetricsExposesAllMetrics(t *testing.T) {
 	RegisterMetrics()
 
 	families, err := metrics.Registry.Gather()
@@ -22,14 +16,18 @@ func TestRegisterMetricsExposesCorrectedInstanceCountGauge(t *testing.T) {
 		t.Fatalf("failed to gather metrics: %v", err)
 	}
 
-	found := false
+	exposed := make(map[string]bool, len(families))
 	for _, mf := range families {
-		if mf.GetName() == "strimzi_schema_registry_instance_current_count" {
-			found = true
-			break
-		}
+		exposed[mf.GetName()] = true
 	}
-	if !found {
-		t.Error("expected metric strimzi_schema_registry_instance_current_count to be registered and exposed")
+	for _, name := range []string{
+		"strimzi_schema_registry_instance_current_count",
+		"strimzi_schema_registry_reconcile_errors_total",
+		"strimzi_schema_registry_secret_rotation_total",
+		"strimzi_schema_registry_deployment_update_total",
+	} {
+		if !exposed[name] {
+			t.Errorf("expected metric %s to be registered and exposed", name)
+		}
 	}
 }

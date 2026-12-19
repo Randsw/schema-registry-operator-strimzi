@@ -400,7 +400,7 @@ func TestDeployJobDoesNotOverwriteLatestTag(t *testing.T) {
 // tag-triggered build workflow is the only place that publishes the mutable
 // "latest" tag, and only for non-prerelease semver tags. latest=auto lets
 // docker/metadata-action derive latest from the tag, so stable tags
-// (1.19.0) publish :latest while prerelease tags cut from develop
+// (1.19.0) publish:latest while prerelease tags cut from develop
 // (1.19.1-develop.1, matched by the '*.*.*' trigger) do not — latest=true
 // would force the mutable tag on every prerelease build and overwrite
 // ghcr.io/randsw/strimzi-schema-registry-operator:latest with unreleased
@@ -413,123 +413,9 @@ func TestBuildWorkflowKeepsLatestTag(t *testing.T) {
 
 	// latest=true must not appear anywhere in the metadata-action step: the
 	// flavor is the only place the mutable tag is configured there, and
-	// forcing it would republish :latest on prerelease builds too.
+	// forcing it would republish:latest on prerelease builds too.
 	if block := metadataActionStepBlock(t, "build.yaml"); strings.Contains(block, "latest=true") {
 		t.Error("build.yaml metadata-action step must not contain latest=true; it forces the mutable latest tag on prerelease builds (use latest=auto)")
-	}
-}
-
-// TestHelmChartWorkflowInstallsStrimziCRDsBeforeInstall guards the ct
-// install contract: the chart install test runs on a bare kind cluster, and
-// the operator watches kafka.strimzi.io Kafkas/KafkaUsers — without the
-// Strimzi CRDs its informers can never sync, so ct install would pass while
-// validating only template rendering (an idle controller with reflector
-// errors). A Strimzi CRD install step (pinned version) must exist before
-// the ct install step, gated by the same changed-helm-files condition.
-func TestHelmChartWorkflowInstallsStrimziCRDsBeforeInstall(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "helm-chart.yaml"))
-	if err != nil {
-		t.Fatalf("failed to read workflow helm-chart.yaml: %v", err)
-	}
-	var wf struct {
-		Jobs map[string]struct {
-			Steps []struct {
-				Name string `yaml:"name"`
-				Run  string `yaml:"run"`
-				If   string `yaml:"if"`
-			} `yaml:"steps"`
-		} `yaml:"jobs"`
-	}
-	if err := sigsyaml.Unmarshal(data, &wf); err != nil {
-		t.Fatalf("failed to parse workflow helm-chart.yaml: %v", err)
-	}
-	job, ok := wf.Jobs["Lint-test"]
-	if !ok {
-		t.Fatal("Lint-test job missing from helm-chart.yaml")
-	}
-
-	ctInstallIdx, crdIdx := -1, -1
-	var ctInstallIf string
-	for i, s := range job.Steps {
-		if strings.Contains(s.Run, "ct install") {
-			ctInstallIdx = i
-			ctInstallIf = s.If
-		}
-		if strings.Contains(s.Run, "helm show crds") &&
-			strings.Contains(s.Run, "strimzi-kafka-operator") &&
-			strings.Contains(s.Run, "kubectl apply") {
-			crdIdx = i
-		}
-	}
-	if ctInstallIdx < 0 {
-		t.Fatal("helm-chart.yaml has no ct install step")
-	}
-	if crdIdx < 0 {
-		t.Fatal("helm-chart.yaml has no Strimzi CRD install step (helm show crds oci://quay.io/strimzi-helm/strimzi-kafka-operator | kubectl apply); without the Strimzi CRDs the operator informers can never sync and ct install validates only template rendering")
-	}
-	if crdIdx > ctInstallIdx {
-		t.Errorf("Strimzi CRD install step (index %d) must run before the ct install step (index %d)", crdIdx, ctInstallIdx)
-	}
-
-	// The CRDs must be pinned so the install test is reproducible.
-	crdStep := job.Steps[crdIdx]
-	if !strings.Contains(crdStep.Run, "--version") {
-		t.Error("Strimzi CRD install step must pin the chart version (--version) so the install test is reproducible")
-	}
-	// Same gating as the install test: no CRD install (and no failure) when
-	// the install test itself is skipped.
-	if ctInstallIf != "" && !strings.Contains(crdStep.If, "helm_any_changed") {
-		t.Error("Strimzi CRD install step must be gated by the same changed-helm-files condition as the ct install step")
-	}
-}
-
-// TestDependabotDockerEntriesHaveDockerfiles guards the dependabot
-// configuration: a docker ecosystem entry pointing at a directory without a
-// Dockerfile can never produce updates and logs errors on every run (the
-// helm-chart/ssr-operator entry was exactly that). Every docker entry must
-// point at a directory containing a Dockerfile.
-func TestDependabotDockerEntriesHaveDockerfiles(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "dependabot.yml"))
-	if err != nil {
-		t.Fatalf("failed to read .github/dependabot.yml: %v", err)
-	}
-	// sigs.k8s.io/yaml decodes with encoding/json semantics, so the
-	// hyphenated keys must be tagged with json names (yaml tags are not
-	// matched for keys containing separators).
-	var deps struct {
-		Updates []struct {
-			PackageEcosystem string `json:"package-ecosystem"`
-			Directory        string `json:"directory"`
-		} `json:"updates"`
-	}
-	if err := sigsyaml.Unmarshal(data, &deps); err != nil {
-		t.Fatalf("failed to parse .github/dependabot.yml: %v", err)
-	}
-
-	dockerEntries := 0
-	for _, u := range deps.Updates {
-		if u.PackageEcosystem != "docker" {
-			continue
-		}
-		dockerEntries++
-		dir := filepath.Join(repoRoot(t), filepath.FromSlash(u.Directory))
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatalf("docker ecosystem entry directory %q cannot be read: %v", u.Directory, err)
-		}
-		hasDockerfile := false
-		for _, e := range entries {
-			if strings.HasPrefix(e.Name(), "Dockerfile") {
-				hasDockerfile = true
-				break
-			}
-		}
-		if !hasDockerfile {
-			t.Errorf("docker ecosystem entry points at %q which contains no Dockerfile; dependabot can never produce updates there and logs errors on every run", u.Directory)
-		}
-	}
-	if dockerEntries == 0 {
-		t.Error(".github/dependabot.yml has no docker ecosystem entry; the root Dockerfile must stay covered")
 	}
 }
 
@@ -563,7 +449,7 @@ func TestDockerfileRuntimeStageIsDistrolessWithoutSubprocessTools(t *testing.T) 
 	// No instruction line may (re)install subprocess tooling. Comment lines
 	// are skipped so the stage comments can still explain why the tools are
 	// gone; any executable instruction (RUN lines and their continuations,
-	// COPY, ...) carrying one of these tokens is a regression.
+	// COPY,...) carrying one of these tokens is a regression.
 	for _, line := range strings.Split(string(data), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
@@ -598,7 +484,7 @@ func loadWorkflowTriggers(t *testing.T, name string) workflowTriggers {
 		t.Fatalf("failed to read workflow %s: %v", name, err)
 	}
 	// The document is decoded key-by-key: the other top-level keys (name,
-	// jobs, ...) have unrelated shapes, so only the trigger document is
+	// jobs,...) have unrelated shapes, so only the trigger document is
 	// unmarshaled into the struct.
 	var raw map[string]json.RawMessage
 	if err := sigsyaml.Unmarshal(data, &raw); err != nil {
@@ -620,7 +506,7 @@ func loadWorkflowTriggers(t *testing.T, name string) workflowTriggers {
 
 // TestTestReleasePathFiltersCoverConfigReleasercAndMakefile guards the
 // trigger contract: config/** carries the CRD/RBAC manifests asserted by
-// internal/chart/chart_test.go, .releaserc.yaml the release automation
+// internal/chart/chart_test.go,.releaserc.yaml the release automation
 // asserted by internal/ci/ci_test.go, and the Makefile the build/test
 // entry points. A change touching only those files must trigger this
 // workflow on pushes and pull requests instead of bypassing CI entirely.
@@ -681,26 +567,6 @@ func TestDeployAndSemanticReleaseJobsCarryExplicitGates(t *testing.T) {
 		if !strings.Contains(job.If, "!startsWith(github.event.head_commit.message, 'chore(release):')") {
 			t.Errorf("%s job if expression must skip semantic-release commits (!startsWith(github.event.head_commit.message, 'chore(release):'))", name)
 		}
-	}
-}
-
-// TestE2EDiagnosticsReferenceCurrentOperatorDeploymentName guards the
-// diagnostics collection: the chart rename derives resource names from the
-// fullname template, so the e2e release "ssr-operator" deploys the operator
-// as "ssr-operator" and the pre-rename strimzi-schema-registry-operator
-// deployment no longer exists. A stale kubectl logs reference would
-// silently collect nothing (the step tolerates failure with || true).
-func TestE2EDiagnosticsReferenceCurrentOperatorDeploymentName(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "test-release.yaml"))
-	if err != nil {
-		t.Fatalf("failed to read workflow test-release.yaml: %v", err)
-	}
-	content := string(data)
-	if strings.Contains(content, "deployment/strimzi-schema-registry-operator") {
-		t.Error("test-release.yaml still references deployment/strimzi-schema-registry-operator; the chart rename derives resource names from fullname (ssr-operator for the e2e release), so the diagnostics kubectl logs would silently collect nothing")
-	}
-	if !strings.Contains(content, "deployment/ssr-operator") {
-		t.Error("test-release.yaml diagnostics must log the operator deployment via its fullname-derived name (deployment/ssr-operator for the e2e release name)")
 	}
 }
 

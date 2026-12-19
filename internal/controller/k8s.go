@@ -44,7 +44,7 @@ const (
 
 	// managedServiceAnnotationsKey records the Service annotation keys the
 	// operator currently manages, so a key removed from the CR can be removed
-	// from the Service without deleting foreign annotations (L-1).
+	// from the Service without deleting foreign annotations.
 	managedServiceAnnotationsKey = keyPrefix + "/managedServiceAnnotations"
 
 	// operatorAppLabelKey/operatorAppLabelValue label every secret the
@@ -106,8 +106,8 @@ const maxLabelValueLength = 63
 // a tag rather than part of a registry host, "latest" when the image carries
 // no tag. A digest-pinned image (image@sha256:<64 hex chars>) yields a
 // 64-character value that exceeds the 63-character Kubernetes label limit,
-// so the digest is truncated (F3). The label is no longer part of the
-// Deployment selector (F1) but remains a pod label and must stay valid.
+// so the digest is truncated. The label is no longer part of the
+// Deployment selector but remains a pod label and must stay valid.
 func imageVersionLabel(image string) string {
 	parts := strings.Split(image, ":")
 	if len(parts) > 1 {
@@ -126,7 +126,7 @@ func imageVersionLabel(image string) string {
 // for resources managed by the Schema Registry operator. It extends the
 // stable selector subset with the mutable app.kubernetes.io/version (derived
 // from the image tag) and strimzi.io/cluster (from the CR label); those two
-// must never be used in a Deployment selector (F1).
+// must never be used in a Deployment selector.
 func labelsForStrimziSchemaRegistryOperator(name, image, kafkaClusterName string) map[string]string {
 	ls := selectorLabelsForStrimziSchemaRegistryOperator(name)
 	ls["app.kubernetes.io/version"] = imageVersionLabel(image)
@@ -176,7 +176,7 @@ func (r *StrimziSchemaRegistryReconciler) createDeployment(instance *strimziregi
 			// A rebuilt secret may carry the ResourceVersion of a stale
 			// existing secret (the Deployment was deleted but the Secret
 			// kept): persistJKSSecret updates it in place instead of
-			// creating a duplicate (B4).
+			// creating a duplicate.
 			err = r.persistJKSSecret(ctx, secret)
 			if err != nil {
 				logger.Error(err, "Failed to create/update secret", "Secret.Name", instance.Name+jksSecretSuffix)
@@ -291,7 +291,7 @@ func (r *StrimziSchemaRegistryReconciler) createDeployment(instance *strimziregi
 
 // applyContentHashMarkers records the data hashes of the secrets the pods
 // consume. Rotation handlers compare these markers, so a metadata-only Secret
-// update does not roll pods while a real data change does (M-5).
+// update does not roll pods while a real data change does.
 func applyContentHashMarkers(dep *apps.Deployment, jksHash, saslUserHash, tlsHash string) {
 	set := func(key, value string) {
 		if value == "" {
@@ -312,7 +312,7 @@ func applyContentHashMarkers(dep *apps.Deployment, jksHash, saslUserHash, tlsHas
 // that are safe for the supported Schema Registry images. User-provided values
 // win: the helper only fills unset fields. Seccomp RuntimeDefault, non-root and
 // no privilege escalation match the PSS restricted profile without taking away
-// writable paths the Schema Registry needs (M-7).
+// writable paths the Schema Registry needs.
 func applySecurePodDefaults(pod *v1.PodTemplateSpec) {
 	if pod.Spec.AutomountServiceAccountToken == nil {
 		// The Schema Registry pod never calls the Kubernetes API, so the
@@ -402,7 +402,7 @@ func (r *StrimziSchemaRegistryReconciler) buildDeploymentSpec(
 	podSpec.Spec.Containers[0].LivenessProbe = livenessProbe
 	podSpec.Spec.Containers[0].StartupProbe = startupProbe
 
-	// Declare the Schema Registry listener port explicitly (B19): the Service
+	// Declare the Schema Registry listener port explicitly: the Service
 	// targetPort and the probes reference the numeric port, but the pod spec
 	// never declared it, leaving the port invisible to tooling
 	// (NetworkPolicies, service meshes, kubectl describe). User-declared
@@ -485,7 +485,7 @@ func (r *StrimziSchemaRegistryReconciler) buildDeploymentSpec(
 			},
 		},
 		Spec: apps.DeploymentSpec{
-			// The desired replica count comes from spec.replicas (B20); an
+			// The desired replica count comes from spec.replicas; an
 			// unset value defaults to 1, matching the Deployment API default
 			// so CRs created before the field existed behave unchanged.
 			Replicas: ptr.To(effectiveReplicas(instance)),
@@ -505,7 +505,7 @@ func (r *StrimziSchemaRegistryReconciler) buildDeploymentSpec(
 }
 
 // effectiveReplicas returns the desired number of Schema Registry replicas
-// (B20). An unset spec.replicas defaults to 1, matching the Deployment API
+// An unset spec.replicas defaults to 1, matching the Deployment API
 // default so CRs created before the field existed keep working unchanged.
 func effectiveReplicas(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) int32 {
 	if instance.Spec.Replicas != nil {
@@ -993,7 +993,7 @@ func clientAuthNeedsTruststoreSecret(instance *strimziregistryoperatorv1beta1.St
 // the CR actually provides the transport and authentication the CR's
 // securityprotocol expects. Without this cross-check a matching listener name
 // with the wrong TLS/auth mode renders a Deployment that fails authentication
-// forever (H-3).
+// forever.
 func validateKafkaListenerDependency(
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	kafkaCluster *kafka.Kafka,
@@ -1115,7 +1115,7 @@ func (r *StrimziSchemaRegistryReconciler) kafkaBrokerCount(
 // spec.kafkastoretopicreplicationfactor against the Kafka broker count and,
 // when it is unset on a one- or two-broker cluster, defaults it to the broker
 // count. Confluent's built-in default of 3 otherwise cannot be satisfied and
-// the internal storage topic fails to create (H3). It returns a deep copy only
+// the internal storage topic fails to create. It returns a deep copy only
 // when the effective factor differs from the CR spec.
 func (r *StrimziSchemaRegistryReconciler) resolveTopicReplicationFactor(
 	ctx context.Context,
@@ -1187,7 +1187,7 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaBootstrapServers(instance *str
 				// Strimzi publishes the listener entry before its bootstrap
 				// address is usable. Treat that as a retryable
 				// dependency-not-ready state instead of rendering a
-				// Deployment with an empty bootstrap env (H-3).
+				// Deployment with an empty bootstrap env.
 				return "", "", newDependencyNotReadyError(
 					"listener %q on Kafka cluster %s/%s reports an empty bootstrap address; waiting for Strimzi to publish it (dependency not ready), requested by StrimziSchemaRegistry %s/%s",
 					kafkaListener, kafkaCluster.Name, kafkaCluster.Namespace, instance.Name, instance.Namespace)
@@ -1198,9 +1198,9 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaBootstrapServers(instance *str
 		}
 	}
 	logger.V(1).Info("No listeners found. Check CR config", "Listener", kafkaListener)
-	// Actionable error (B10): name the requested listener, the Kafka cluster
+	// Actionable error: name the requested listener, the Kafka cluster
 	// and the CR that requested it, and the listeners the Kafka CR actually
-	// exposes, so the operator log and the CR status (B7) say what to fix.
+	// exposes, so the operator log and the CR status say what to fix.
 	available := make([]string, 0, len(listeners))
 	for _, listener := range listeners {
 		available = append(available, listener.Name)
@@ -1221,7 +1221,7 @@ func (r *StrimziSchemaRegistryReconciler) getKafkaBootstrapServers(instance *str
 // transient dependency. Reconcile turns it into a terminal
 // Ready=False/InvalidStorageTopic status with a single Warning event and no
 // requeue; the KafkaTopic watch re-triggers reconciliation when the topic is
-// repaired (M-2).
+// repaired.
 type storageTopicConfigError struct {
 	message string
 }
@@ -1243,7 +1243,7 @@ func isStorageTopicConfigError(err error) bool {
 // it is managed by a Strimzi KafkaTopic CR in the same namespace. External
 // topics without a KafkaTopic CR cannot be inspected without a Kafka Admin
 // client; they remain externally managed and are never deleted by the operator
-// (M-1). A topic that exists but is not compacted, has more than one partition,
+// A topic that exists but is not compacted, has more than one partition,
 // or has an unsafe replication/durability setting is reported before a bad
 // rollout.
 func (r *StrimziSchemaRegistryReconciler) validateManagedStorageTopic(
@@ -1379,7 +1379,7 @@ func (r *StrimziSchemaRegistryReconciler) getSASLUserSecret(
 // existingJKSSecret fetches the current -jks secret and reports whether it is
 // up-to-date according to isUpToDate. When it exists but is stale it is
 // returned as-is (NOT deleted) so the caller can rebuild the material and
-// update the secret in place, carrying the existing ResourceVersion (B4).
+// update the secret in place, carrying the existing ResourceVersion.
 // Delete-then-recreate left a window in which a pod restarting in between
 // failed to mount the secret — the same failure mode already fixed for the
 // REST TLS secret path in createTLSSecret.
@@ -1387,7 +1387,7 @@ func (r *StrimziSchemaRegistryReconciler) getSASLUserSecret(
 // Ownership is enforced on every read-as-current: a foreign or unowned
 // same-name secret is a hard conflict, never overwritten. A secret whose data
 // digest no longer matches (or whose required JKS material cannot be decoded)
-// is reported as stale so the caller regenerates it in place (H-2).
+// is reported as stale so the caller regenerates it in place.
 func (r *StrimziSchemaRegistryReconciler) existingJKSSecret(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	ctx context.Context, logger logr.Logger, isUpToDate func(*v1.Secret) bool) (*v1.Secret, bool, error) {
 	jks_secret := &v1.Secret{}
@@ -1651,7 +1651,7 @@ func (r *StrimziSchemaRegistryReconciler) createMTLSSecret(instance *strimziregi
 	}
 	if existing != nil {
 		// Carry the ResourceVersion so the caller Updates in place instead
-		// of deleting and recreating the secret (B4).
+		// of deleting and recreating the secret.
 		jks_secret.ResourceVersion = existing.ResourceVersion
 	}
 	return jks_secret, true, nil
@@ -1716,7 +1716,7 @@ func (r *StrimziSchemaRegistryReconciler) createTruststoreSecret(instance *strim
 	}
 	if existing != nil {
 		// Carry the ResourceVersion so the caller Updates in place instead
-		// of deleting and recreating the secret (B4).
+		// of deleting and recreating the secret.
 		jks_secret.ResourceVersion = existing.ResourceVersion
 	}
 	return jks_secret, true, nil
@@ -1727,7 +1727,7 @@ func (r *StrimziSchemaRegistryReconciler) createTruststoreSecret(instance *strim
 // auth mode does not already produce a truststore secret (PLAINTEXT and
 // SASL_PLAINTEXT). It returns the secret and whether it was (re)built (as
 // opposed to already up-to-date). A rebuilt secret is persisted in place when
-// a stale secret existed (B4).
+// a stale secret existed.
 func (r *StrimziSchemaRegistryReconciler) ensureClientAuthTruststoreSecret(
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	ctx context.Context,
@@ -1876,7 +1876,7 @@ func serviceAnnotationsDrifted(existing, desired map[string]string) bool {
 }
 
 // serviceSpecDrifted reports whether the live Service differs from the
-// operator-managed desired state. The selector is included (H-6): a manually
+// operator-managed desired state. The selector is included: a manually
 // edited or adopted Service must converge back to app: <cr-name> instead of
 // routing to no pods or unrelated pods. Foreign annotations are intentionally
 // not compared; only keys the operator manages can trigger a write.
@@ -1942,7 +1942,7 @@ func mergeStringMaps(base, override map[string]string) map[string]string {
 }
 
 // mergeEnvVars combines the operator-managed environment with the user's
-// template environment (B3). The operator values come first and win on name
+// template environment. The operator values come first and win on name
 // conflicts; user-only variables are appended in their original order, so the
 // result is deterministic and contains no duplicate names. Nil slices merge
 // into nil, keeping a template without env vars unchanged.
@@ -1966,7 +1966,7 @@ func mergeEnvVars(operator, user []v1.EnvVar) []v1.EnvVar {
 }
 
 // mergeVolumes combines the operator-managed volumes with the user's template
-// volumes (B3). Operator volumes win on name conflicts and come first; user
+// volumes. Operator volumes win on name conflicts and come first; user
 // volumes are appended in their original order so the output is deterministic.
 func mergeVolumes(operator, user []v1.Volume) []v1.Volume {
 	if len(user) == 0 {
@@ -1988,7 +1988,7 @@ func mergeVolumes(operator, user []v1.Volume) []v1.Volume {
 }
 
 // mergeVolumeMounts combines the operator-managed container mounts with the
-// user's template mounts (B3). Operator mounts win: on a conflicting volume
+// user's template mounts. Operator mounts win: on a conflicting volume
 // name or mount path the operator entry is kept and the user entry dropped.
 // User-only mounts are appended in their original order.
 func mergeVolumeMounts(operator, user []v1.VolumeMount) []v1.VolumeMount {
@@ -2180,8 +2180,7 @@ func buildNetworkPolicy(instance *strimziregistryoperatorv1beta1.StrimziSchemaRe
 
 // portsFromBootstrapServers extracts the unique TCP ports from a
 // comma-separated Kafka bootstrap address list. Strimzi can publish multiple
-// bootstrap endpoints; the NetworkPolicy must allow every port they use
-// (M-2).
+// bootstrap endpoints; the NetworkPolicy must allow every port they use.
 func portsFromBootstrapServers(bootstrap string) ([]int32, error) {
 	parts := strings.Split(bootstrap, ",")
 	seen := make(map[int32]struct{}, len(parts))
@@ -2223,7 +2222,7 @@ func portFromBootstrapServer(bootstrap string) (int32, error) {
 
 // networkPoliciesEqual reports whether the existing NetworkPolicy matches the
 // desired state (spec and labels only). Annotations are user-managed — the
-// operator never sets any and preserves the existing ones on update (B8) —
+// operator never sets any and preserves the existing ones on update —
 // so they are deliberately excluded from the comparison.
 func networkPoliciesEqual(existing, desired *networkingv1.NetworkPolicy) bool {
 	if !equality.Semantic.DeepEqual(existing.Spec, desired.Spec) {
@@ -2287,7 +2286,7 @@ func (r *StrimziSchemaRegistryReconciler) reconcileNetworkPolicy(
 		existing.Labels = desired.Labels
 		// Annotations are user-managed and preserved: assigning the desired
 		// (always nil) annotations wiped any annotations set on the existing
-		// policy (B8).
+		// policy.
 		logger.Info("NetworkPolicy changed, updating", "NetworkPolicy.Name", name.Name)
 		return r.Update(ctx, existing)
 	}
@@ -2349,7 +2348,7 @@ func (r *StrimziSchemaRegistryReconciler) createTLSSecret(instance *strimziregis
 	if err != nil {
 		return nil, false, err
 	}
-	// F2: record the signing cluster CA cert secret's resourceVersion on the
+	// record the signing cluster CA cert secret's resourceVersion on the
 	// -tls secret. handleTLSCertExpiry compares it with the current CA
 	// secret's version so a cluster CA rotation renews the REST API
 	// certificate in every auth mode, not only mTLS.
@@ -2474,7 +2473,7 @@ func computeSpecHash(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegis
 	}
 	writeHashf(h, "%t", masterEligibility)
 
-	// The replica count is part of the desired Deployment spec (B20), so
+	// The replica count is part of the desired Deployment spec, so
 	// changing spec.replicas must trigger a deployment update. Hashed using
 	// the same effective value buildDeploymentSpec emits, so an explicit 1
 	// and an unset replicas (both meaning 1) hash identically and never
@@ -2516,7 +2515,7 @@ func (r *StrimziSchemaRegistryReconciler) updateExistingDeployment(
 		return nil, false, err
 	}
 
-	// F1: the Deployment selector is immutable at the API server. A
+	// the Deployment selector is immutable at the API server. A
 	// Deployment created before the stable-selector fix carries mutable
 	// labels (app.kubernetes.io/version, strimzi.io/cluster) in its selector,
 	// so any image or cluster-label change makes the desired selector differ
@@ -2700,7 +2699,7 @@ func (r *StrimziSchemaRegistryReconciler) updateExistingDeployment(
 	}
 
 	// The CR spec actually changed: warn about operator-managed keys that
-	// were ignored while building the desired spec (B2). A labels-only,
+	// were ignored while building the desired spec. A labels-only,
 	// bootstrap-only or manual-edit drift does not touch the CR
 	// configuration, so the events are not repeated for it.
 	if existingHash != desiredHash || bootstrapDrift {
@@ -2708,12 +2707,12 @@ func (r *StrimziSchemaRegistryReconciler) updateExistingDeployment(
 	}
 
 	// Patch only the drifted fields instead of replacing the whole spec.
-	// When the CR sets spec.replicas (B20), the desired replica count wins
+	// When the CR sets spec.replicas, the desired replica count wins
 	// and a manual `kubectl scale` is reverted on the next spec change. When
 	// the CR leaves replicas unset, the operator still never desires a
 	// specific replica count: the live Spec.Replicas — set by manual
 	// `kubectl scale` edits — must survive the update instead of being reset
-	// (B6). The pod template is replaced only when it drifted; the rollout
+	// The pod template is replaced only when it drifted; the rollout
 	// markers the desired build could not determine were preserved into it
 	// above, so the patch never clobbers or spuriously resets them.
 	if pinReplicas && !equality.Semantic.DeepEqual(found.Spec.Replicas, desired.Spec.Replicas) {
@@ -2763,7 +2762,7 @@ func preservePodTemplateAnnotation(found, desired *apps.Deployment, key string) 
 // deploymentSpecDrifted reports whether the live Deployment spec differs from
 // the desired spec in fields the operator manages: the replica count (only
 // when the CR pins it — an unpinned CR never desires a specific count, so a
-// manual `kubectl scale` survives, B6) and the pod template. API-server
+// manual `kubectl scale` survives,) and the pod template. API-server
 // defaults for fields the desired build leaves unset are ignored, so a
 // freshly defaulted Deployment never reads as drifted (which would update it
 // on every reconcile).
@@ -2988,7 +2987,7 @@ func (r *StrimziSchemaRegistryReconciler) recreateDeploymentForLegacySelector(
 // detector; when it is unchanged the update is driven by the Kafka bootstrap
 // address drift the hash cannot see (the address is rendered from the Kafka
 // CR's status). Branching the message keeps the log truthful: logging a hash
-// change with equal old/new hashes would be misleading (F4).
+// change with equal old/new hashes would be misleading.
 func deploymentUpdateReason(existingHash, desiredHash string) string {
 	if existingHash != desiredHash {
 		return "Spec hash changed, updating deployment"

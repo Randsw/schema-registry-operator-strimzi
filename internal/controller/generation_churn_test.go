@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
 
@@ -33,8 +32,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-// TestRapidGenerationChurnSingleRollout covers the generation-churn blind spot
-// from the audit: five successive CR spec updates arriving before the
+// TestRapidGenerationChurnSingleRollout covers generation churn: five
+// successive CR spec updates arriving before the
 // workqueue processes the request collapse into a single Deployment rollout
 // against the final spec. The workqueue's coalescing is simulated by updating
 // the CR five times and reconciling once; the spec hash then guarantees no
@@ -66,11 +65,6 @@ func TestRapidGenerationChurnSingleRollout(t *testing.T) {
 	ctx := context.Background()
 	key := types.NamespacedName{Name: inst.Name, Namespace: inst.Namespace}
 	depKey := types.NamespacedName{Name: inst.Name + deploySuffix, Namespace: inst.Namespace}
-
-	if err := os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator"); err != nil {
-		t.Fatalf("failed to set the operator image env var: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE") })
 
 	logStep := func(msg string) { t.Log(msg) }
 	logStep("creating the initial Deployment")

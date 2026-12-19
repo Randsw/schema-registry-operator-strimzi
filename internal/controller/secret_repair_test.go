@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-// TestHandleMTLSSecretRotationRepairsCorruptManagedSecret covers H-2: a
+// TestHandleMTLSSecretRotationRepairsCorruptManagedSecret covers a
 // managed -jks secret whose data was corrupted in place (matching source
 // annotations, stale content digest) must be regenerated exactly once through
 // the normal rotation path and then reach a zero-write steady state.

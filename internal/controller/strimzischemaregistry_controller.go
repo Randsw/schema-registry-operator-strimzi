@@ -68,12 +68,12 @@ type StrimziSchemaRegistryReconciler struct {
 	// SchemaRegistryClient enables live REST checks (the Serving condition and
 	// live compatibility convergence). A nil value disables the feature, which
 	// keeps the operator working without REST access and preserves the
-	// pre-existing behavior for existing installs (H-1).
+	// pre-existing behavior for existing installs.
 	SchemaRegistryClient SchemaRegistryClient
 
 	// KafkaWatchMapper overrides the Kafka watch mapper installed by
-	// SetupWithManager (P3.7). A nil value selects the production
-	// mapKafkaToRequests (C-1). It is a constructor argument of the watch
+	// SetupWithManager. A nil value selects the production
+	// mapKafkaToRequests. It is a constructor argument of the watch
 	// wiring so a test can drive the pipeline through a stub without reaching
 	// into package internals.
 	KafkaWatchMapper func(ctx context.Context, obj client.Object) []reconcile.Request
@@ -81,14 +81,14 @@ type StrimziSchemaRegistryReconciler struct {
 	// certManagerWatchRegistered reports whether SetupWithManager registered
 	// the cert-manager Certificate watch. When it is absent (the CRD was not
 	// served at operator start), a Certificate that is not Ready yet needs a
-	// fallback requeue because no watch event will wake reconciliation (M6).
+	// fallback requeue because no watch event will wake reconciliation.
 	certManagerWatchRegistered bool
 }
 
 // finalizer and legacyFinalizer are only ever removed, never added. The
 // operator used to add a no-op finalizer, but owner references already
 // garbage-collect the managed resources, so it provided no cleanup while
-// coupling CR deletion to operator availability (H-2). The constants are
+// coupling CR deletion to operator availability. The constants are
 // retained so CRs created by older releases can be migrated and deleted
 // cleanly during the upgrade window.
 const finalizer = "strimziregistryoperator.randsw.code/finalizer"
@@ -104,7 +104,7 @@ const jksVersionKey = keyPrefix + "/jksVersion"
 // what rotation and rollout decisions use when present, so a metadata-only
 // Secret update (labels, annotations, managedFields) does not restart pods;
 // the resourceVersion markers are still written on real data changes for
-// backward compatibility and diagnostics (M-5).
+// backward compatibility and diagnostics.
 const (
 	caKeyVersionKey        = keyPrefix + "/caKeyVersion"
 	caInputHashKey         = keyPrefix + "/caInputHash"
@@ -170,17 +170,12 @@ func getStrimziClusterName(instance *strimziregistryoperatorv1beta1.StrimziSchem
 
 // managedConfigKeyPattern is the character set Confluent property keys and
 // their SCHEMA_REGISTRY_* env names can safely contain. Characters outside it
-// produce invalid environment variable names (M-3).
+// produce invalid environment variable names.
 var managedConfigKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
-// configurationValidationError validates spec.configuration keys before they
-// are rendered: empty/invalid keys and keys that normalize to the same
-// environment variable (for example foo.bar and foo-bar) are rejected instead
-// of silently overwriting each other (M-3).
 // clusterLabelValidationError validates the strimzi.io/cluster label the CR
 // must carry to identify its Kafka cluster. A missing label is permanent user
-// configuration, reported as InvalidSpec instead of a retried reconcile error
-// (M7).
+// configuration, reported as InvalidSpec instead of a retried reconcile error.
 func clusterLabelValidationError(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
 	if _, err := getStrimziClusterName(instance); err != nil {
 		return err.Error()
@@ -188,6 +183,10 @@ func clusterLabelValidationError(instance *strimziregistryoperatorv1beta1.Strimz
 	return ""
 }
 
+// configurationValidationError validates spec.configuration keys before they
+// are rendered: empty/invalid keys and keys that normalize to the same
+// environment variable (for example foo.bar and foo-bar) are rejected instead
+// of silently overwriting each other.
 func configurationValidationError(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
 	seen := make(map[string]string, len(instance.Spec.Configuration))
 	for _, key := range sortedConfigurationKeys(instance.Spec.Configuration) {
@@ -209,7 +208,7 @@ func configurationValidationError(instance *strimziregistryoperatorv1beta1.Strim
 // nameValidationError enforces the resource-name contract: the CR name is used
 // as the Service name, label value and resource prefix, so it must be a DNS
 // label of at most 63 characters. Dotted or longer names cannot produce valid
-// Services/labels (M-8).
+// Services/labels.
 func nameValidationError(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
 	if errs := validation.IsDNS1123Label(instance.Name); len(errs) > 0 {
 		return fmt.Sprintf("metadata.name %q is not a valid DNS label: %s; use a lowercase RFC 1123 label of at most 63 characters", instance.Name, strings.Join(errs, "; "))
@@ -250,7 +249,7 @@ func certificateValidationError(instance *strimziregistryoperatorv1beta1.Strimzi
 // multi-replica HTTPS is currently unsupported, or an empty string when it is
 // valid. Legacy multi-replica HTTPS advertised ephemeral pod IPs and relied on
 // manual trust plus commonly disabled endpoint identification; that is not a
-// secure, self-contained HA design (H-4). It stays rejected until stable
+// secure, self-contained HA design. It stays rejected until stable
 // per-pod identities, certificates and trust are implemented.
 func httpsMultiReplicaValidationError(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
 	if instance.Spec.SecureHTTP && instance.Spec.Replicas != nil && *instance.Spec.Replicas > 1 {
@@ -285,7 +284,7 @@ func serviceValidationError(instance *strimziregistryoperatorv1beta1.StrimziSche
 // keystore key follows the keystore type: tls-keystore.jks for JKS (the
 // default) and tls-keystore.p12 for PKCS12.
 //
-// The keystore material is decoded here, not just checked for presence (H-1):
+// The keystore material is decoded here, not just checked for presence:
 // pre-built material that cannot be opened with the supplied passwords would
 // otherwise surface only as a container crash loop with no status signal. A
 // failure is routed to Ready=False/InvalidTLSSecret (with a Warning event) by
@@ -357,7 +356,7 @@ func preBuiltKeystoreMaterialError(secretName string, secret *v1.Secret, keystor
 // The operator never creates, patches or deletes StrimziSchemaRegistry CRs: it
 // only reads them, removes legacy finalizers via Update, and writes status.
 // grant exactly those verbs so a compromised operator pod cannot delete or
-// mutate every CR in the cluster (H-2).
+// mutate every CR in the cluster.
 // +kubebuilder:rbac:groups=strimziregistryoperator.randsw.code,resources=strimzischemaregistries,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=strimziregistryoperator.randsw.code,resources=strimzischemaregistries/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=strimziregistryoperator.randsw.code,resources=strimzischemaregistries/finalizers,verbs=update
@@ -401,7 +400,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	// re-triggers this reconcile forever because the controller watches its
 	// own CR via For().
 	origStatus := instance.Status.DeepCopy()
-	// Handle deletion first: the operator no longer adds a finalizer (H-2),
+	// Handle deletion first: the operator no longer adds a finalizer,
 	// but CRs created by older releases may still carry one. Removing it here
 	// is what lets those CRs complete deletion instead of staying stuck in
 	// Terminating.
@@ -433,13 +432,13 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	// never fail reconciliation, so it runs before the validation early
 	// returns too. It is a labeled List, so run it only when the controller
 	// has not yet observed the current generation instead of on every
-	// steady-state reconcile (including the 12h TLS recheck) (L-1).
+	// steady-state reconcile (including the 12h TLS recheck).
 	if shouldRunOrphanedSecretGC(instance) {
 		r.gcOrphanedSecrets(ctx, instance, logger)
 	}
 
 	// Validate the CR name and arbitrary configuration before any resource is
-	// rendered (M-3/M-8).
+	// rendered.
 	for _, validation := range []struct {
 		reason  string
 		message string
@@ -495,7 +494,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		if r.Recorder != nil {
 			r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ClientAuthRequiresSecureHTTP", "Validate",
 				"spec.clientauth is set but spec.securehttp is false; mutual TLS on the REST API will not be enabled")
-			// B12: reconciliation is skipped entirely for this invalid
+			// reconciliation is skipped entirely for this invalid
 			// combination, so a previously created Deployment keeps serving
 			// with its current configuration and is no longer reconciled.
 			// Say so explicitly — the validation event above alone read like
@@ -568,7 +567,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	// cert-manager integration: reconcile the operator-managed Certificate and
 	// gate the Deployment on its Ready condition, then synthesize the issued
 	// secret as the effective spec.tlssecretname so the existing PEM→JKS
-	// pipeline, validation and rotation code paths apply unchanged (P4.2-P4.4).
+	// pipeline, validation and rotation code paths apply unchanged.
 	if instance.Spec.Certificate != nil {
 		ready, certErr := r.reconcileCertificate(ctx, instance, logger)
 		if certErr != nil {
@@ -587,7 +586,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 			// The Certificate watch re-triggers reconciliation when issuance
 			// completes. Without that watch (cert-manager CRD absent at operator
 			// start) schedule a bounded fallback recheck so the instance does not
-			// stall until an unrelated event arrives (M6).
+			// stall until an unrelated event arrives.
 			if !r.certManagerWatchRegistered {
 				return ctrl.Result{RequeueAfter: jitteredRecheckInterval(time.Minute)}, nil
 			}
@@ -641,9 +640,9 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 			}
 			// The Secret watch re-enqueues reconciliation when the user fixes
 			// the secret, so no self-requeue is needed. The former fixed 60s
-			// requeue hammered the API server for permanently broken secrets
-			// (H-3). Credential rotation still runs so an invalid secret does
-			// not freeze CA rebuilds or REST TLS renewal (H1).
+			// requeue hammered the API server for permanently broken secrets.
+			// Credential rotation still runs so an invalid secret does
+			// not freeze CA rebuilds or REST TLS renewal.
 			return r.convergeCredentials(ctx, instance, origStatus, logger)
 		}
 		if isPEMTLSSecret(userTLSSecretObj) && r.Recorder != nil {
@@ -666,11 +665,11 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	}
 
 	// Validate the storage topic when Strimzi manages it through a KafkaTopic
-	// CR, before a wrong topic shape can lose schema history (M-1). A wrong
+	// CR, before a wrong topic shape can lose schema history. A wrong
 	// topic configuration is terminal user error, not a transient failure:
 	// record Ready=False/InvalidStorageTopic, emit one Warning event and do
-	// not requeue. The KafkaTopic watch (M-1) re-triggers reconciliation when
-	// the topic is repaired (M-2).
+	// not requeue. The KafkaTopic watch re-triggers reconciliation when
+	// the topic is repaired.
 	if err = r.validateManagedStorageTopic(ctx, instance); err != nil {
 		if isStorageTopicConfigError(err) {
 			logger.Info("Invalid storage topic configuration; skipping reconciliation", "Reason", err)
@@ -707,8 +706,8 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 
 	// Resolve the effective storage topic replication factor from the Kafka
 	// broker count: validate an explicit value against it, and default it on
-	// small clusters where Confluent's built-in default of 3 cannot be met
-	// (H3). The effective copy is used only for rendering the Deployment.
+	// small clusters where Confluent's built-in default of 3 cannot be met.
+	// The effective copy is used only for rendering the Deployment.
 	effectiveInstance, err := r.resolveTopicReplicationFactor(ctx, instance, strimziClusterName, logger)
 	if err != nil {
 		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
@@ -732,7 +731,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		// Deployment created successfully - return and requeue
 		logger.Info("Deployment created successfully", "Deployment.Namespace", deployment.Namespace, "Deployment.Name", deployment.Name)
 		r.setProgressingStatus(ctx, instance, origStatus, logger, "Schema Registry Deployment was created; waiting for the rollout to become ready")
-		// F6: update the gauge before the early return so it is correct on
+		// update the gauge before the early return so it is correct on
 		// the first reconcile instead of lagging one reconcile behind.
 		r.updateInstanceCountMetric(ctx)
 		return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -741,7 +740,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
 	}
 
-	// C-1: a same-name Deployment that is not controlled by this exact CR is
+	// a same-name Deployment that is not controlled by this exact CR is
 	// a hard conflict. Never update it, roll it, or migrate its selector.
 	if _, err = r.ensureManagedBy(instance, found, "Deployment", ownershipPolicyRejectUnowned); err != nil {
 		logger.Error(err, "Refusing to modify a Deployment not owned by this StrimziSchemaRegistry")
@@ -770,7 +769,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		monitoring.StrimziSchemaRegistryDeploymentUpdateTotal.Inc()
 		logger.Info("Deployment updated after spec change", "Deployment.Name", instance.Name+deploySuffix, "Deployment.Namespace", instance.Namespace)
 		r.setProgressingStatus(ctx, instance, origStatus, logger, "Schema Registry spec changed; Deployment rollout is in progress")
-		// F6: keep the gauge correct on the early-return path too.
+		// keep the gauge correct on the early-return path too.
 		r.updateInstanceCountMetric(ctx)
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
@@ -809,9 +808,9 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		return result, nil
 	}
 	// The Deployment's effective desired replica count: Spec.Replicas when
-	// set (e.g. by a manual kubectl scale, which B6 preserves), else the
+	// set (e.g. by a manual kubectl scale, which  preserves), else the
 	// operator default of 1. updatedDep equals found in the steady state and
-	// is the freshly re-created Deployment after a selector migration (F1),
+	// is the freshly re-created Deployment after a selector migration,
 	// whose empty status correctly reports NotReady until the rollout lands.
 	desiredReplicas := int32(1)
 	if updatedDep.Spec.Replicas != nil {
@@ -825,7 +824,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		servingNeedsRecheck = r.reconcileFunctionalState(ctx, instance, logger)
 		if servingNeedsRecheck {
 			// The REST serving check is enabled and failed: Ready must not
-			// claim the registry can serve while Serving is False (H3).
+			// claim the registry can serve while Serving is False.
 			message := "Schema Registry Deployment is ready but the REST serving check failed"
 			if serving := meta.FindStatusCondition(instance.Status.Conditions, "Serving"); serving != nil && serving.Message != "" {
 				message = serving.Message
@@ -873,7 +872,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		}
 		// Service created successfully - return and requeue
 		logger.Info("Service created successfully", "Service.Name", svc.Name, "Service.Namespace", svc.Namespace)
-		// F6: keep the gauge correct on the early-return path too.
+		// keep the gauge correct on the early-return path too.
 		r.updateInstanceCountMetric(ctx)
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	} else if err != nil {
@@ -881,7 +880,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
 	}
 
-	// F5: a pre-existing Service named after the CR must not be silently
+	// a pre-existing Service named after the CR must not be silently
 	// taken over from another controller. A foreign-owned Service is a hard
 	// conflict; an unowned Service is the one managed kind the operator still
 	// adopts explicitly (see ownership.go), and the adoption is announced.
@@ -931,7 +930,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		} else {
 			logger.Info("Service updated after spec change", "Service.Name", instance.Name, "Service.Namespace", instance.Namespace)
 		}
-		// F6: keep the gauge correct on the early-return path too.
+		// keep the gauge correct on the early-return path too.
 		r.updateInstanceCountMetric(ctx)
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
@@ -947,7 +946,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	// periodic recheck so handleTLSCertExpiry runs even if no watch event
 	// ever fires again; otherwise a certificate could expire silently. A
 	// failed REST serving check schedules its own shorter jittered requeue so
-	// Serving=False is re-checked even without an external event (M3).
+	// Serving=False is re-checked even without an external event.
 	requeueAfter := time.Duration(0)
 	if servingNeedsRecheck {
 		requeueAfter = jitteredRecheckInterval(servingRecheckInterval)
@@ -965,7 +964,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 //   - invalid-spec errors are terminal user configuration (InvalidSpec, no
 //     requeue, one Warning event);
 //   - dependency-not-ready errors record Ready=False/DependencyNotReady and
-//     return a bounded jittered requeue instead of error backoff (H2);
+//     return a bounded jittered requeue instead of error backoff;
 //   - everything else records the ReconcileError status and returns the error
 //     for the controller's capped exponential backoff.
 func (r *StrimziSchemaRegistryReconciler) reconcileFailure(
@@ -1007,7 +1006,7 @@ func (r *StrimziSchemaRegistryReconciler) reconcileFailure(
 // setDependencyNotReadyStatus records a wait on an external dependency as
 // Ready=False/DependencyNotReady and status NotReady, writing the status only
 // when it changed and emitting at most one Warning event per distinct state
-// so a long outage cannot flood the API server or event stream (H2).
+// so a long outage cannot flood the API server or event stream.
 func (r *StrimziSchemaRegistryReconciler) setDependencyNotReadyStatus(
 	ctx context.Context,
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
@@ -1036,7 +1035,7 @@ func (r *StrimziSchemaRegistryReconciler) setDependencyNotReadyStatus(
 // handlers even when spec validation failed. Validation errors must not freeze
 // certificate/keystore rotations against the last applied Deployment: a
 // KafkaUser/CA rotation or REST certificate expiry still needs to roll the
-// pods while the user fixes an unrelated invalid field (H1).
+// pods while the user fixes an unrelated invalid field.
 func (r *StrimziSchemaRegistryReconciler) convergeCredentials(
 	ctx context.Context,
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
@@ -1073,9 +1072,9 @@ func (r *StrimziSchemaRegistryReconciler) convergeCredentials(
 // Ready=False condition with a distinct ReconcileError reason carrying the
 // error message, plus status.status=ReconcileError for the printcolumn.
 // Without it, terminal-ish failures (a missing KafkaUser, a missing
-// bootstrap listener, a missing cluster CA secret, ...) returned errors with
+// bootstrap listener, a missing cluster CA secret,...) returned errors with
 // backoff while the Ready condition stayed stale, leaving nothing on the CR
-// to explain why nothing is happening (B7). The write is skipped when
+// to explain why nothing is happening. The write is skipped when
 // nothing changed, and write failures are logged instead of returned: the
 // original reconcile error is the one that matters. A later successful
 // reconcile overwrites the condition via readyCondition, clearing the error
@@ -1100,13 +1099,13 @@ func (r *StrimziSchemaRegistryReconciler) setReconcileErrorStatus(
 	}
 	if r.Recorder != nil {
 		// One event per distinct error state: the status equality check above
-		// suppresses repeated backoff retries with the same message (M-4).
+		// suppresses repeated backoff retries with the same message.
 		r.Recorder.Eventf(instance, nil, v1.EventTypeWarning, "ReconcileError", "Reconcile", "%s", reconcileErr.Error())
 	}
 	updateErr := r.Status().Update(ctx, instance)
 	if errors.IsConflict(updateErr) {
 		// Do not retry the same stale object: refetch it once and apply the
-		// already-computed status on the fresh resourceVersion (L-4).
+		// already-computed status on the fresh resourceVersion.
 		fresh := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
 		if err := r.Get(ctx, types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}, fresh); err == nil {
 			fresh.Status = instance.Status
@@ -1125,7 +1124,7 @@ func (r *StrimziSchemaRegistryReconciler) setReconcileErrorStatus(
 // not need it: reconciliation recreates a deleted operator-owned secret
 // directly, and CR deletion is handled by owner-reference garbage collection.
 // Skipping it in steady state avoids a labeled List on every reconcile,
-// including the periodic TLS recheck (L-1).
+// including the periodic TLS recheck.
 func shouldRunOrphanedSecretGC(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) bool {
 	if ready := meta.FindStatusCondition(instance.Status.Conditions, "Ready"); ready != nil {
 		return ready.ObservedGeneration < instance.Generation
@@ -1135,7 +1134,7 @@ func shouldRunOrphanedSecretGC(instance *strimziregistryoperatorv1beta1.StrimziS
 
 // setCertificateGatingStatus records the CertificateReady condition and, when
 // the Certificate is not usable, also gates Ready. Status is written with a
-// merge patch (P4.6/L-7) so the two condition types cannot clobber each other.
+// merge patch so the two condition types cannot clobber each other.
 func (r *StrimziSchemaRegistryReconciler) setCertificateGatingStatus(ctx context.Context,
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
@@ -1172,7 +1171,7 @@ func (r *StrimziSchemaRegistryReconciler) setCertificateGatingStatus(ctx context
 // patchStatusIfChanged writes the status with a JSON merge patch when it
 // differs from the snapshot. Merge patches do not require the stale
 // resourceVersion and cannot clobber concurrently added condition types the
-// way a full Status().Update does (L-7).
+// way a full Status().Update does.
 func (r *StrimziSchemaRegistryReconciler) patchStatusIfChanged(ctx context.Context,
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus) error {
@@ -1188,7 +1187,7 @@ func (r *StrimziSchemaRegistryReconciler) patchStatusIfChanged(ctx context.Conte
 // starts or continues a Deployment rollout (spec change, secret rotation, TLS
 // renewal). Without it the CR keeps reporting the previous Ready condition
 // (possibly Ok) for at least one reconcile cycle while pods are being replaced,
-// so dashboards keyed on Ready see stale truth during the rollout window (M-4).
+// so dashboards keyed on Ready see stale truth during the rollout window.
 func (r *StrimziSchemaRegistryReconciler) setProgressingStatus(ctx context.Context,
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
@@ -1222,7 +1221,7 @@ func (r *StrimziSchemaRegistryReconciler) setProgressingStatus(ctx context.Conte
 // Ready). Immediately after creation Replicas and ReadyReplicas are both 0,
 // which must not be reported as Ready; and comparing Status.Replicas with
 // ReadyReplicas alone reported Ready prematurely during scale-down windows,
-// while surplus replicas from a previous scale were still terminating (B14).
+// while surplus replicas from a previous scale were still terminating.
 // desiredReplicas is the Deployment's Spec.Replicas (1 when unset, the
 // operator default); generation is the CR generation recorded on the
 // condition.
@@ -1346,7 +1345,7 @@ func (r *StrimziSchemaRegistryReconciler) handleMTLSSecretRotation(
 		}
 		if created && newSecret != nil {
 			// persistJKSSecret Updates in place when a stale secret was
-			// found and Creates otherwise (B4 — no delete-then-recreate
+			// found and Creates otherwise ( — no delete-then-recreate
 			// window).
 			if err := r.persistJKSSecret(ctx, newSecret); err != nil {
 				logger.Error(err, "Failed to persist rebuilt jks secret")
@@ -1453,14 +1452,14 @@ func (r *StrimziSchemaRegistryReconciler) handleMTLSSecretRotation(
 			return ctrl.Result{}, err
 		}
 	}
-	// F2: the REST API TLS certificate is NOT renewed here anymore. The
+	// the REST API TLS certificate is NOT renewed here anymore. The
 	// renewal is centralized in handleTLSCertExpiry, which detects a cluster
 	// CA rotation via the CA-version annotation on the -tls secret in every
 	// auth mode; it runs on the reconcile following this one (this path
 	// returns a 1s requeue).
 	// Only persist the secret if createSecret indicated it was newly
 	// generated. A rebuilt secret carrying the stale secret's
-	// ResourceVersion is Updated in place (B4), so the -jks secret is never
+	// ResourceVersion is Updated in place, so the -jks secret is never
 	// absent for mounting pods.
 	if newSecretCreated {
 		err = r.persistJKSSecret(ctx, newSecret)
@@ -1741,7 +1740,7 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSecretVersion(
 // rollDeploymentForSecretData is the content-aware form of
 // rollDeploymentForSecretVersion: it patches the pod template only when the
 // Secret data hash changed, so a metadata-only Secret update does not roll
-// pods (M-5). The resourceVersion marker is written alongside the content hash
+// pods. The resourceVersion marker is written alongside the content hash
 // when a real change occurs, preserving the existing diagnostics and rollout
 // marker contract.
 func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSecretData(
@@ -1847,7 +1846,7 @@ func storageTopicName(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegi
 // StrimziSchemaRegistry CRs whose storage topic is the watched KafkaTopic.
 // Without this watch, repairing a misconfigured topic (partitions,
 // cleanup.policy, min.insync.replicas) only converged through the error
-// backoff clock, and the kafkatopics watch RBAC verb was dead (M-1).
+// backoff clock, and the kafkatopics watch RBAC verb was dead.
 func (r *StrimziSchemaRegistryReconciler) mapKafkaTopicToRequests(ctx context.Context, obj client.Object) []reconcile.Request {
 	list := &strimziregistryoperatorv1beta1.StrimziSchemaRegistryList{}
 	if err := r.List(ctx, list, client.InNamespace(obj.GetNamespace())); err != nil {
@@ -1906,7 +1905,7 @@ func (r *StrimziSchemaRegistryReconciler) mapStrimziResourceToRequests(ctx conte
 
 // tlsSecretNameFieldIndex is the cache index on spec.tlssecretname. It turns
 // the Secret name-path lookup from a namespace-wide List into a keyed cache
-// lookup, so cluster-wide Secret churn does not cost O(CRs) per event (M-7).
+// lookup, so cluster-wide Secret churn does not cost O(CRs) per event.
 const tlsSecretNameFieldIndex = "spec.tlssecretname"
 
 // mapSecretToRequests enqueues reconcile requests for the StrimziSchemaRegistry
@@ -1920,7 +1919,7 @@ const tlsSecretNameFieldIndex = "spec.tlssecretname"
 //
 // A CR matching both paths is enqueued once.
 //
-// Secret events are cluster-wide, so cheap pre-filters (B11) exit before any
+// Secret events are cluster-wide, so cheap pre-filters exit before any
 // CR List call:
 //  1. Secrets the operator itself owns — the <name>-jks and <name>-tls
 //     outputs and the derived <name>-<tlssecretname>-jks — are written by
@@ -2007,8 +2006,8 @@ func (r *StrimziSchemaRegistryReconciler) mapSecretToRequests(ctx context.Contex
 	// spec.tlssecretname. The cache index on spec.tlssecretname keeps this a
 	// keyed lookup instead of listing every CR in the namespace, so busy
 	// clusters with heavy Secret churn (cert-manager, external-secrets) do
-	// not pay O(CRs) per event (M-7). Skipped entirely for cluster CA cert
-	// secrets, which can only match via the label path (B11).
+	// not pay O(CRs) per event. Skipped entirely for cluster CA cert
+	// secrets, which can only match via the label path.
 	if !isClusterCA {
 		tlsReferencing := &strimziregistryoperatorv1beta1.StrimziSchemaRegistryList{}
 		if err := r.List(ctx, tlsReferencing,
@@ -2056,7 +2055,7 @@ func secretWatchPredicate() predicate.Funcs {
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			// Uncontrolled (user/Strimzi) secrets always flow. For an
 			// operator-controlled secret, only a data change is interesting:
-			// this lets manual corruption enqueue reconciliation (H-2) while
+			// this lets manual corruption enqueue reconciliation while
 			// metadata-only updates and the operator's own no-op writes do
 			// not form a reconcile loop. An ownership transition is also
 			// surfaced so a stripped owner reference is noticed.
@@ -2092,7 +2091,7 @@ func secretWatchPredicate() predicate.Funcs {
 // suppressed while deletions of operator-managed secrets are observed.
 func (r *StrimziSchemaRegistryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Index spec.tlssecretname so a Secret event resolves its referencing CRs
-	// with a keyed cache lookup instead of a namespace-wide List (M-7).
+	// with a keyed cache lookup instead of a namespace-wide List.
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(),
 		&strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}, tlsSecretNameFieldIndex,
 		func(obj client.Object) []string {
@@ -2110,8 +2109,7 @@ func (r *StrimziSchemaRegistryReconciler) SetupWithManager(mgr ctrl.Manager) err
 			MaxConcurrentReconciles: 4,
 			// Cap the per-item exponential failure backoff at 60s instead of
 			// the client-go default 1000s. Dependency waits already return a
-			// fixed requeue; this bounds genuinely unexpected API failures too
-			// (H2, M4).
+			// fixed requeue; this bounds genuinely unexpected API failures too.
 			RateLimiter: workqueue.NewTypedMaxOfRateLimiter(
 				workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](250*time.Millisecond, 60*time.Second),
 				&workqueue.TypedBucketRateLimiter[reconcile.Request]{Limiter: rate.NewLimiter(rate.Limit(10), 100)},
@@ -2161,7 +2159,7 @@ func (r *StrimziSchemaRegistryReconciler) SetupWithManager(mgr ctrl.Manager) err
 // of StrimziSchemaRegistry CRs. Recomputing (instead of inc/dec bookkeeping)
 // keeps the metric correct across operator restarts, CR deletions and missed
 // events. It is called on every reconcile completion, on the early-return
-// paths after creating or updating the Deployment/Service (F6: without it
+// paths after creating or updating the Deployment/Service (without it
 // the gauge lagged one reconcile behind after CR creation), and on the
 // deletion paths; a List error is logged and ignored so it never fails
 // reconciliation.
@@ -2178,7 +2176,7 @@ func (r *StrimziSchemaRegistryReconciler) updateInstanceCountMetric(ctx context.
 // on CRs created by older releases. The operator no longer adds a finalizer:
 // owner references already garbage-collect the managed resources, so the
 // finalizer provided no cleanup while coupling CR deletion to operator
-// availability (H-2). When no managed finalizer is present the helper performs
+// availability. When no managed finalizer is present the helper performs
 // no write, avoiding a reconcile hot loop; both are removed in a single update
 // so a live upgraded CR never keeps a dangling finalizer.
 func (r *StrimziSchemaRegistryReconciler) removeManagedFinalizers(
@@ -2203,7 +2201,7 @@ func (r *StrimziSchemaRegistryReconciler) removeManagedFinalizers(
 // handleTLSCertExpiry renews the operator-managed REST API TLS certificate
 // (spec.securehttp with no custom tlssecretname) when it expires within
 // tlsCertRenewalThreshold OR when the cluster CA that signed it has rotated
-// (F2: detected via the CA-version annotation recorded on the -tls secret,
+// (detected via the CA-version annotation recorded on the -tls secret,
 // in every auth mode — not only mTLS). The renewed secret is updated in
 // place and the deployment is rolled via a tlsVersion pod-template annotation
 // so the JVM reloads the keystore. Custom TLS secrets are user-managed and
@@ -2242,7 +2240,7 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 		logger.Error(ownerErr, "Refusing to use a REST API TLS secret not owned by this StrimziSchemaRegistry")
 		return ctrl.Result{}, 0, ownerErr
 	}
-	// F2: renew when the cluster CA that signed the certificate has rotated,
+	// renew when the cluster CA that signed the certificate has rotated,
 	// independent of the Kafka auth mode and of the certificate's expiry
 	// date. The signing CA cert secret's resourceVersion is recorded on the
 	// -tls secret at creation/renewal; a mismatch means Strimzi rotated the
@@ -2292,7 +2290,7 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 		} else {
 			// Legacy secrets recorded only the cert resourceVersion. Include
 			// the key version when it exists so a cert-first/key-first skew
-			// converges on the first reconcile after the upgrade (H-7).
+			// converges on the first reconcile after the upgrade.
 			caChanged = tlsSecret.Annotations[CAVersionKey] != caCertSecret.ResourceVersion
 			// Only compare the key version when it was recorded: adding the
 			// key marker to every legacy secret would force a needless
@@ -2309,7 +2307,7 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 	if caChanged {
 		// CurrentCAKeyVersion is only meaningful when the key secret exists:
 		// logging caKeySecret.ResourceVersion on the key-missing path emitted
-		// an empty, confusing version (L-4).
+		// an empty, confusing version.
 		keyVersion := ""
 		if keyFound {
 			keyVersion = caKeySecret.ResourceVersion
@@ -2322,7 +2320,7 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 			"CurrentCAKeyVersion", keyVersion)
 		renewReason = fmt.Sprintf("cluster CA cert/key inputs for %s changed", strimziClusterName)
 	} else if validationErr := validateManagedTLSSecret(tlsSecret); validationErr != nil {
-		// H-2: malformed or tampered managed material must be regenerated in
+		// malformed or tampered managed material must be regenerated in
 		// place, not logged and skipped until the next source rotation.
 		logger.Info("REST API TLS secret is invalid; regenerating it in place", "Reason", validationErr)
 		renewReason = fmt.Sprintf("REST API TLS secret is invalid: %v", validationErr)
@@ -2334,7 +2332,7 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 		notAfter, err := cp.KeystoreCertExpiry(ctx, keystore, string(password))
 		switch {
 		case err != nil:
-			// H-2: a malformed certificate must be regenerated in place. The
+			// a malformed certificate must be regenerated in place. The
 			// structural JKS validation above already caught truncation and
 			// password damage; this also covers an entry that decodes but has
 			// no usable certificate.

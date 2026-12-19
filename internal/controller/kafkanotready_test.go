@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -38,7 +37,7 @@ import (
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
 )
 
-// C-2: a Strimzi Kafka cluster that is not ready yet (its CR carries no
+// a Strimzi Kafka cluster that is not ready yet (its CR carries no
 // status.listeners) must make Reconcile wait gracefully: surface an actionable
 // error on the CR, create no partial resources, and converge on its own once
 // the listener appears. The getKafkaBootstrapServers error strings are
@@ -63,7 +62,6 @@ var _ = Describe("Reconcile with a Kafka cluster that is not ready (C-2)", func(
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		registryKey = types.NamespacedName{Name: registryName, Namespace: namespace.Name}
 		kafkaKey = types.NamespacedName{Name: "kafka-cluster", Namespace: namespace.Name}
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 	})
 
 	AfterEach(func() {
@@ -76,7 +74,6 @@ var _ = Describe("Reconcile with a Kafka cluster that is not ready (C-2)", func(
 			_ = k8sClient.Delete(ctx, found)
 		}
 		_ = k8sClient.Delete(ctx, namespace)
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("waits for status.listeners, creates no partial resources, then converges", func() {

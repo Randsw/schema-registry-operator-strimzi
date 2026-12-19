@@ -25,7 +25,7 @@ import (
 	sigsyaml "sigs.k8s.io/yaml"
 )
 
-// TestRestChecksEnabledByDefault guards the H3/H4 default: the chart enables
+// TestRestChecksEnabledByDefault guards the / default: the chart enables
 // REST checks so Serving is evaluated and the live compatibility level is
 // converged by default, while still allowing an explicit opt-out.
 func TestRestChecksEnabledByDefault(t *testing.T) {

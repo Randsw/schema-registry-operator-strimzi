@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sync"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -75,7 +74,7 @@ func (c *conflictInjectingClient) attemptsSoFar() int {
 	return c.attempts
 }
 
-// T-3: a 409 Conflict injected on the Deployment Update in the middle of a
+// a 409 Conflict injected on the Deployment Update in the middle of a
 // reconcile must surface as a returned error (so the workqueue retries), leave
 // the live Deployment untouched, and be resolved by the next reconcile with
 // the rollout markers intact — not rolled a second time. The existing suite
@@ -147,8 +146,6 @@ var _ = Describe("Mid-reconcile conflict retry (T-3)", func() {
 			Data:       map[string][]byte{"ca.key": []byte(clusterCA.CAKeyPEM)},
 		})).To(Succeed())
 
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 		By("Creating the StrimziSchemaRegistry CR")
 		Expect(k8sClient.Create(ctx, &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 			ObjectMeta: metav1.ObjectMeta{
@@ -174,7 +171,6 @@ var _ = Describe("Mid-reconcile conflict retry (T-3)", func() {
 			_ = k8sClient.Delete(ctx, found)
 		}
 		_ = k8sClient.Delete(ctx, namespace)
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("retries the Deployment update after a conflict and never regresses the rollout marker", func() {

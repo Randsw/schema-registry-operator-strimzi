@@ -29,7 +29,7 @@ import (
 // secret or Kafka bootstrap listener). Returning a result with RequeueAfter
 // instead of an error keeps these expected waits off the workqueue's
 // exponential backoff, which would otherwise grow to many minutes between
-// retries on an extended outage (H2). The interval is jittered like the other
+// retries on an extended outage. The interval is jittered like the other
 // standing rechecks so many CRs do not retry on the same tick.
 const dependencyNotReadyRecheckInterval = 30 * time.Second
 
@@ -58,7 +58,7 @@ func isDependencyNotReady(err error) bool {
 // during reconciliation (for example an auth-type mismatch between the CR
 // security protocol and the referenced KafkaUser). Reconcile routes it through
 // the terminal InvalidSpec status path instead of returning an error and
-// backing off forever (M7).
+// backing off forever.
 type invalidSpecError struct {
 	reason  string
 	message string

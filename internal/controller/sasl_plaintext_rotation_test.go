@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"os"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -36,7 +35,7 @@ import (
 	"github.com/randsw/schema-registry-operator-strimzi/internal/testutil"
 )
 
-// T-6: SASL_PLAINTEXT with REST API mutual TLS. This is the only auth mode
+// SASL_PLAINTEXT with REST API mutual TLS. This is the only auth mode
 // where the cluster-CA truststore is built by the client-auth path rather than
 // the Kafka TLS path, so the rotation logic differs from SASL_SSL. The unit
 // suite covers the handler; this spec proves the composed reconcile against a
@@ -138,8 +137,6 @@ var _ = Describe("SASL_PLAINTEXT client-auth CA rotation (T-6)", func() {
 			Data:       map[string][]byte{"ca.key": []byte(clusterCA.CAKeyPEM)},
 		})).To(Succeed())
 
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 		By("Creating the SASL_PLAINTEXT StrimziSchemaRegistry with client auth enabled")
 		Expect(k8sClient.Create(ctx, &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 			ObjectMeta: metav1.ObjectMeta{
@@ -167,7 +164,6 @@ var _ = Describe("SASL_PLAINTEXT client-auth CA rotation (T-6)", func() {
 			_ = k8sClient.Delete(ctx, found)
 		}
 		_ = k8sClient.Delete(ctx, namespace)
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("rebuilds the truststore and rolls the Deployment once when the cluster CA rotates", func() {

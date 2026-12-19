@@ -19,17 +19,23 @@ package controller
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
+	apps "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/randsw/schema-registry-operator-strimzi/internal/testutil"
@@ -281,5 +287,159 @@ func TestHTTPSchemaRegistryClientErrors(t *testing.T) {
 	}
 	if err := client.PutConfig(ctx, server.URL, "full", nil); err == nil {
 		t.Error("expected an error for a 500 PUT /config response")
+	}
+}
+
+func TestReconcileServingSuccessKeepsReady(t *testing.T) {
+	f := newSteadyStateFixture(t)
+	f.r.SchemaRegistryClient = &fakeSchemaRegistryClient{mode: "READWRITE", config: "backward"}
+	ctx := context.Background()
+
+	dep := &apps.Deployment{}
+	if err := f.r.Get(ctx, types.NamespacedName{Name: f.inst.Name + deploySuffix, Namespace: f.inst.Namespace}, dep); err != nil {
+		t.Fatalf("failed to get Deployment fixture: %v", err)
+	}
+	dep.Status = apps.DeploymentStatus{
+		Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, ObservedGeneration: dep.Generation,
+	}
+	if err := f.r.Status().Update(ctx, dep); err != nil {
+		t.Fatalf("failed to mark Deployment ready: %v", err)
+	}
+
+	result, err := reconcileFixture(t, f)
+	if err != nil {
+		t.Fatalf("unexpected reconcile error: %v", err)
+	}
+	if result.RequeueAfter != 0 {
+		t.Errorf("expected no requeue when serving succeeds, got %v", result.RequeueAfter)
+	}
+	stored := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
+	if err := f.r.Get(ctx, types.NamespacedName{Name: f.inst.Name, Namespace: f.inst.Namespace}, stored); err != nil {
+		t.Fatalf("failed to get CR: %v", err)
+	}
+	serving := meta.FindStatusCondition(stored.Status.Conditions, "Serving")
+	if serving == nil || serving.Status != metav1.ConditionTrue {
+		t.Fatalf("expected Serving=True, got %+v", serving)
+	}
+	ready := meta.FindStatusCondition(stored.Status.Conditions, "Ready")
+	if ready == nil || ready.Status != metav1.ConditionTrue || ready.Reason != "Ready" {
+		t.Fatalf("expected Ready=True/Ready, got %+v", ready)
+	}
+	if stored.Status.Status != "Ok" {
+		t.Errorf("expected status.status Ok, got %q", stored.Status.Status)
+	}
+}
+
+func TestHTTPSchemaRegistryClientFailureModes(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("5xx response carries status and body", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "upstream down", http.StatusServiceUnavailable)
+		}))
+		defer server.Close()
+		_, err := NewHTTPSchemaRegistryClient().GetMode(ctx, server.URL, nil)
+		if err == nil || !strings.Contains(err.Error(), "503") || !strings.Contains(err.Error(), "upstream down") {
+			t.Fatalf("expected a 503 error carrying the response body, got %v", err)
+		}
+	})
+
+	t.Run("timeout returns an error instead of hanging", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			time.Sleep(200 * time.Millisecond)
+			_ = json.NewEncoder(w).Encode(map[string]string{"mode": "READWRITE"})
+		}))
+		defer server.Close()
+		client := &httpSchemaRegistryClient{timeout: 20 * time.Millisecond}
+		start := time.Now()
+		_, err := client.GetMode(ctx, server.URL, nil)
+		if err == nil {
+			t.Fatal("expected a timeout error")
+		}
+		if elapsed := time.Since(start); elapsed > 150*time.Millisecond {
+			t.Errorf("client did not honor its timeout: took %v", elapsed)
+		}
+	})
+
+	t.Run("tls server name mismatch is rejected", func(t *testing.T) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]string{"mode": "READWRITE"})
+		}))
+		defer server.Close()
+		pool := x509.NewCertPool()
+		pool.AddCert(server.Certificate())
+		conf := &tls.Config{RootCAs: pool, ServerName: "wrong.invalid", MinVersion: tls.VersionTLS12}
+		_, err := NewHTTPSchemaRegistryClient().GetMode(ctx, server.URL, conf)
+		if err == nil {
+			t.Fatal("expected a TLS hostname verification error")
+		}
+		if !strings.Contains(err.Error(), "certificate") && !strings.Contains(err.Error(), "valid for") {
+			t.Errorf("expected a certificate verification error, got %v", err)
+		}
+	})
+}
+
+func TestSchemaRegistryTLSConfigTrustsUserCAInsteadOfClusterCA(t *testing.T) {
+	scheme := newErrorPathScheme()
+	clusterCA, err := testutil.GenerateTestCA()
+	if err != nil {
+		t.Fatalf("failed to generate cluster CA: %v", err)
+	}
+	userCA, err := testutil.GenerateTestCA()
+	if err != nil {
+		t.Fatalf("failed to generate user CA: %v", err)
+	}
+	userLeaf, err := testutil.GenerateTestUserCert(userCA, "")
+	if err != nil {
+		t.Fatalf("failed to generate user leaf: %v", err)
+	}
+	clusterLeaf, err := testutil.GenerateTestUserCert(clusterCA, "")
+	if err != nil {
+		t.Fatalf("failed to generate cluster leaf: %v", err)
+	}
+
+	inst := newTestInstance()
+	inst.Spec.SecureHTTP = true
+	inst.Spec.TLSSecretName = "user-tls"
+	inst.Labels = map[string]string{strimziClusterLabel: "kafka-cluster"}
+	userSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "user-tls", Namespace: inst.Namespace},
+		Data:       map[string][]byte{"ca.crt": []byte(userCA.CACertPEM)},
+	}
+	clusterSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "kafka-cluster" + clusterCASuffix, Namespace: inst.Namespace},
+		Data:       map[string][]byte{"ca.crt": []byte(clusterCA.CACertPEM)},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(userSecret, clusterSecret).Build()
+	r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
+
+	conf, ok := r.schemaRegistryTLSConfig(context.Background(), inst, logr.Logger{})
+	if !ok || conf == nil || conf.RootCAs == nil {
+		t.Fatalf("expected a verifying TLS config from the user secret CA, got ok=%v conf=%+v", ok, conf)
+	}
+
+	parseLeaf := func(pemText string) *x509.Certificate {
+		block, _ := pem.Decode([]byte(pemText))
+		if block == nil {
+			t.Fatalf("failed to decode leaf certificate PEM")
+		}
+		leaf, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatalf("failed to parse leaf certificate: %v", err)
+		}
+		return leaf
+	}
+	verify := func(leaf *x509.Certificate) error {
+		_, err := leaf.Verify(x509.VerifyOptions{
+			Roots:     conf.RootCAs,
+			KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		})
+		return err
+	}
+	if err := verify(parseLeaf(userLeaf.UserCertPEM)); err != nil {
+		t.Errorf("user CA leaf must verify with the user-provided ca.crt: %v", err)
+	}
+	if err := verify(parseLeaf(clusterLeaf.UserCertPEM)); err == nil {
+		t.Error("cluster CA leaf must not verify against the user-provided ca.crt")
 	}
 }

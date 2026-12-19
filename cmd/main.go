@@ -185,7 +185,7 @@ func main() {
 		metricsServerOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
 	}
 
-	// Namespace-scoped mode (B21): when WATCH_NAMESPACE is set (e.g. by the
+	// Namespace-scoped mode: when WATCH_NAMESPACE is set (e.g. by the
 	// helm chart with rbac.namespaceScoped=true), the manager cache — and
 	// therefore every watch and list — is restricted to that namespace. All
 	// resources the reconciler touches (the CR, the Kafka CR, Secrets,

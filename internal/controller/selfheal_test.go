@@ -37,7 +37,7 @@ import (
 )
 
 // countSecretDeletes returns interceptor.Funcs that count Delete calls on
-// Secrets, so tests can assert the B4 in-place update path performs no
+// Secrets, so tests can assert the  in-place update path performs no
 // delete-then-recreate. Pass it to the fake client builder via
 // WithInterceptorFuncs and read the counter after the operation.
 func countSecretDeletes(deleted *int) interceptor.Funcs {
@@ -172,7 +172,7 @@ func TestHandleMTLSSecretRotationSelfHeal(t *testing.T) {
 	})
 
 	t.Run("stale secret is updated in place without any delete", func(t *testing.T) {
-		// B4: a stale -jks secret used to be deleted and recreated later,
+		// a stale -jks secret used to be deleted and recreated later,
 		// leaving a window in which a pod restart failed to mount it. The
 		// rotation must update the secret in place instead.
 		deletes := 0
@@ -332,7 +332,7 @@ func TestHandleTLSCertExpirySelfHeal(t *testing.T) {
 
 		// Second reconcile: the recreated certificate is fresh, so it is not
 		// inside the renewal window and nothing changes immediately; the
-		// periodic recheck is scheduled instead (B1).
+		// periodic recheck is scheduled instead.
 		result, recheck, err := reconciler.handleTLSCertExpiry(ctx, inst, logr.Logger{}, cluster)
 		if err != nil {
 			t.Fatalf("unexpected error on second reconcile: %v", err)
@@ -373,7 +373,7 @@ func TestHandleTLSCertExpirySelfHeal(t *testing.T) {
 
 // TestRecreateMissingTLSSecretErrorPaths guards the error branches of
 // recreateMissingTLSSecret: a Deployment Get failure or a cluster CA secret
-// Get failure must be returned to the caller, not swallowed as a no-op (U-6).
+// Get failure must be returned to the caller, not swallowed as a no-op.
 // A swallowed error would leave the deleted -tls secret unrecreated while
 // reconciliation reports success.
 func TestRecreateMissingTLSSecretErrorPaths(t *testing.T) {

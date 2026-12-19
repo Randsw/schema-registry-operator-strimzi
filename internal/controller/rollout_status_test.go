@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"os"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -34,11 +33,11 @@ import (
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
 )
 
-// P1.3 (M-4): during a spec-change rollout the CR must not keep reporting the
-// previous Ready/Ok condition. Every early return that starts or continues a
+// During a spec-change rollout the CR must not keep reporting the previous
+// Ready/Ok condition. Every early return that starts or continues a
 // Deployment rollout records Ready=False/Progressing with the new
 // ObservedGeneration, so dashboards and autoscalers see the rollout window.
-var _ = Describe("Status during Deployment rollout (M-4)", func() {
+var _ = Describe("Status during Deployment rollout", func() {
 	const (
 		namespacePrefix = "test-rollout-status"
 		registryName    = "rollout-sr"
@@ -86,8 +85,6 @@ var _ = Describe("Status during Deployment rollout (M-4)", func() {
 		}
 		Expect(k8sClient.Status().Update(ctx, created)).To(Succeed())
 
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
-
 		Expect(k8sClient.Create(ctx, &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      registryName,
@@ -111,7 +108,6 @@ var _ = Describe("Status during Deployment rollout (M-4)", func() {
 			_ = k8sClient.Delete(ctx, found)
 		}
 		_ = k8sClient.Delete(ctx, namespace)
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	It("replaces a stale Ok condition with Progressing while a spec change rolls the Deployment", func() {

@@ -469,7 +469,7 @@ func TestEnsureClientAuthTruststoreSecretPersistError(t *testing.T) {
 	}
 }
 
-// TestRollDeploymentForSecretVersion_UpdateError covers the U-7 error branch:
+// TestRollDeploymentForSecretVersion_UpdateError covers the  error branch:
 // a Deployment Update failure (e.g. a 409 Conflict) must be returned to the
 // caller so the next reconcile retries, and the pod-template annotation must
 // stay unchanged — the recorded annotation is only written by a successful

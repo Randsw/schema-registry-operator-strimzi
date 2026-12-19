@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -41,7 +40,7 @@ import (
 	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
 )
 
-// T-2 (C-1,U-1): the watch pipeline wired by SetupWithManager. The Kafka watch
+// the watch pipeline wired by SetupWithManager. The Kafka watch
 // must converge listener/status changes for a real-shaped Kafka CR — Strimzi
 // never puts the strimzi.io/cluster label on the Kafka CR itself, so the watch
 // can only work because mapKafkaToRequests matches the Kafka CR name against
@@ -49,8 +48,8 @@ import (
 // operator-owned secret after it is deleted.
 //
 // Convergence is bounded at 20 seconds (and the negative control at 3
-// seconds), well below the H-3 60-second requeue, so only a watch-driven
-// enqueue can explain the result.
+// seconds), well below the 60-second fallback requeue, so only a
+// watch-driven enqueue can explain the result.
 var _ = Describe("Kafka CR watch pipeline (T-2)", func() {
 	const (
 		namespacePrefix = "test-kafka-watch"
@@ -83,7 +82,6 @@ var _ = Describe("Kafka CR watch pipeline (T-2)", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{Name: specNamespace},
 		})).To(Succeed())
-		Expect(os.Setenv("STRIMZIREGISTRYOPERATOR_IMAGE", "ghcr.io/randsw/strimzi-schema-registry-operator")).To(Succeed())
 	})
 
 	AfterEach(func() {
@@ -99,7 +97,6 @@ var _ = Describe("Kafka CR watch pipeline (T-2)", func() {
 			_ = k8sClient.Delete(ctx, found)
 		}
 		_ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: specNamespace}})
-		_ = os.Unsetenv("STRIMZIREGISTRYOPERATOR_IMAGE")
 	})
 
 	// newKafkaCR builds the real Strimzi shape: identity in the name, no
@@ -256,7 +253,7 @@ var _ = Describe("Kafka CR watch pipeline (T-2)", func() {
 		Expect(k8sClient.Status().Update(ctx, updated)).To(Succeed())
 
 		By("asserting the Deployment env converges through the Kafka watch")
-		// 20s is deliberately well below the 60s H-3 requeue still present in
+		// 20s is deliberately well below the 60s  requeue still present in
 		// Reconcile: convergence inside this window can only come from the
 		// Kafka watch enqueue, not from a periodic requeue.
 		Eventually(func() string {
@@ -312,7 +309,7 @@ var _ = Describe("Kafka CR watch pipeline (T-2)", func() {
 		createKafkaWithStatus(unrelatedKafka, fmt.Sprintf("%s-kafka-bootstrap.%s.svc:9192", unrelatedKafka, specNamespace))
 
 		By("asserting the unrelated CR's Deployment is not reconciled")
-		// The 3s window is far below the 60s H-3 requeue, so the assertion is
+		// The 3s window is far below the 60s  requeue, so the assertion is
 		// not masked by a periodic pass; a watch mapper that matched on any
 		// Kafka event would enqueue and rewrite the env in this window.
 		Consistently(func() string {

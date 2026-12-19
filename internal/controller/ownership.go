@@ -9,7 +9,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Ownership policy for managed resources (audit C-1/C-2, H-6):
+// Ownership policy for managed resources:
 //
 //   - A controller owner reference must point at this CR by API group, kind,
 //     name and UID. A reference to another controller, or a stale UID from a
