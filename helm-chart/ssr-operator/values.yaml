@@ -208,6 +208,7 @@ cluster_roles:
         - kafkausers
         - kafkas
         - kafkatopics
+        - kafkanodepools
         verbs:
         - get
         - list

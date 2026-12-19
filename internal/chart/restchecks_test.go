@@ -56,3 +56,57 @@ func TestRestChecksEnabledByDefault(t *testing.T) {
 		t.Error("restChecks.enabled=false must disable the REST check flag")
 	}
 }
+
+// TestValuesManagerRoleGrantsKafkaNodePools guards the RBAC needed by the
+// operator's cached KafkaNodePool lookup used for replication-factor
+// validation/defaulting. Without get/list/watch the controller-runtime cache
+// cannot start the informer and reconciliation stalls.
+func TestValuesManagerRoleGrantsKafkaNodePools(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "helm-chart", "ssr-operator", "values.yaml"))
+	if err != nil {
+		t.Fatalf("failed to read values.yaml: %v", err)
+	}
+	var values struct {
+		ClusterRoles []struct {
+			Name  string `json:"name"`
+			Rules []struct {
+				APIGroups []string `json:"apiGroups"`
+				Resources []string `json:"resources"`
+				Verbs     []string `json:"verbs"`
+			} `json:"rules"`
+		} `json:"cluster_roles"`
+	}
+	if err := sigsyaml.Unmarshal(data, &values); err != nil {
+		t.Fatalf("failed to parse values.yaml: %v", err)
+	}
+	for _, role := range values.ClusterRoles {
+		if role.Name != "manager-role" {
+			continue
+		}
+		for _, rule := range role.Rules {
+			hasGroup, hasResource := false, false
+			for _, g := range rule.APIGroups {
+				if g == "kafka.strimzi.io" {
+					hasGroup = true
+				}
+			}
+			for _, res := range rule.Resources {
+				if res == "kafkanodepools" {
+					hasResource = true
+				}
+			}
+			if !hasGroup || !hasResource {
+				continue
+			}
+			verbs := map[string]bool{}
+			for _, v := range rule.Verbs {
+				verbs[v] = true
+			}
+			if verbs["get"] && verbs["list"] && verbs["watch"] {
+				return
+			}
+			t.Fatalf("manager-role kafkanodepools rule lacks get/list/watch: %+v", rule)
+		}
+	}
+	t.Fatal("values.yaml manager-role rules do not grant access to kafkanodepools.kafka.strimzi.io")
+}
