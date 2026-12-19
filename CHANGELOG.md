@@ -1,3 +1,13 @@
+## [1.24.0](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.23.3...1.24.0) (2026-12-19)
+
+### 🧪 Tests
+
+* phase 3 test suite expansion and hygiene ([#388](https://github.com/Randsw/schema-registry-operator-strimzi/issues/388)) ([e650e22](https://github.com/Randsw/schema-registry-operator-strimzi/commit/e650e22be3ca81819214867b3773a69ae492c27d))
+
+### 🚀 Features
+
+* phase 4 e2e expansion and resilience ([#389](https://github.com/Randsw/schema-registry-operator-strimzi/issues/389)) ([6b52061](https://github.com/Randsw/schema-registry-operator-strimzi/commit/6b52061ed68e068f9b77ae5b2140407d2d7f7b5b))
+
 ## [1.23.3](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.23.2...1.23.3) (2026-12-19)
 
 ### 🛠 Fixes
