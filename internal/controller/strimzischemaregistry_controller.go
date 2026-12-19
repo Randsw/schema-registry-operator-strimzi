@@ -685,102 +685,9 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	effectiveInstance := validated.effective
 	strimziClusterName := validated.strimziClusterName
 
-	// Check if the Deployment already exists, if not create a new one
-	found := &apps.Deployment{}
-	err = r.Get(ctx, types.NamespacedName{Name: instance.Name + deploySuffix, Namespace: instance.Namespace}, found)
-	if err != nil && errors.IsNotFound(err) {
-		// Define a new Deployment
-		deployment, err := r.createDeployment(effectiveInstance, ctx, logger)
-		if err != nil {
-			logger.Error(err, "Failed to create deployment")
-			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-		}
-		err = r.Create(ctx, deployment)
-		if err != nil {
-			logger.Error(err, "Failed to create new Deployment", "Deployment.Namespace", deployment.Namespace, "Deployment.Name", deployment.Name)
-			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-		}
-		// Deployment created successfully - return and requeue
-		logger.Info("Deployment created successfully", "Deployment.Namespace", deployment.Namespace, "Deployment.Name", deployment.Name)
-		r.setProgressingStatus(ctx, instance, origStatus, logger, "Schema Registry Deployment was created; waiting for the rollout to become ready")
-		// update the gauge before the early return so it is correct on
-		// the first reconcile instead of lagging one reconcile behind.
-		r.updateInstanceCountMetric(ctx)
-		return ctrl.Result{RequeueAfter: time.Second}, nil
-	} else if err != nil {
-		logger.Error(err, "Failed to get Deployment")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
-
-	// a same-name Deployment that is not controlled by this exact CR is
-	// a hard conflict. Never update it, roll it, or migrate its selector.
-	if _, err = r.ensureManagedBy(instance, found, "Deployment", ownershipPolicyRejectUnowned); err != nil {
-		logger.Error(err, "Refusing to modify a Deployment not owned by this StrimziSchemaRegistry")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
-
-	// Deployment exists — reconcile spec changes BEFORE the rotation
-	// handlers. The rotation handlers patch mounts and rollout annotations on
-	// the live Deployment; running them first would patch the STALE spec and
-	// roll pods with a broken intermediate state (e.g. a PKCS12 keystore
-	// mounted while SCHEMA_REGISTRY_SSL_KEYSTORE_LOCATION still points at the
-	// JKS file) followed by a second rollout once the spec change landed. With
-	// the spec reconciled first, a rotation rollout is applied on the next
-	// pass against the current spec — never before it.
-	deploymentBase := found.DeepCopy()
-	updatedDep, specChanged, err := r.updateExistingDeployment(effectiveInstance, ctx, logger, found)
-	if err != nil {
-		logger.Error(err, "Failed to reconcile deployment spec changes")
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
-	if specChanged {
-		// Patch from the snapshot taken before updateExistingDeployment
-		// mutated found: a merge patch carries only the drifted fields and
-		// cannot overwrite concurrent edits from other controllers.
-		if err = r.Patch(ctx, updatedDep, client.MergeFrom(deploymentBase)); err != nil {
-			logger.Error(err, "Failed to update deployment after spec change")
-			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-		}
-		monitoring.StrimziSchemaRegistryDeploymentUpdateTotal.Inc()
-		logger.Info("Deployment updated after spec change", "Deployment.Name", instance.Name+deploySuffix, "Deployment.Namespace", instance.Namespace)
-		r.setProgressingStatus(ctx, instance, origStatus, logger, "Schema Registry spec changed; Deployment rollout is in progress")
-		// keep the gauge correct on the early-return path too.
-		r.updateInstanceCountMetric(ctx)
-		return ctrl.Result{RequeueAfter: time.Second}, nil
-	}
-
-	// Handle secret rotation if user or cluster CA secrets have changed.
-	result, err := r.handleSecretRotation(ctx, instance, logger, strimziClusterName)
-	if err != nil {
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
-	if result.RequeueAfter > 0 {
-		r.setProgressingStatus(ctx, instance, origStatus, logger, "Kafka credential or cluster CA rotation is rolling the Deployment")
-		return result, nil
-	}
-
-	// Renew the operator-managed REST API TLS certificate when it is close to
-	// expiry, so the Schema Registry never serves an expired certificate.
-	// tlsRecheck is the periodic requeue interval that keeps the expiry check
-	// running even when no watch event ever fires again.
-	result, tlsRecheck, err := r.handleTLSCertExpiry(ctx, instance, logger, strimziClusterName)
-	if err != nil {
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
-	if result.RequeueAfter > 0 {
-		r.setProgressingStatus(ctx, instance, origStatus, logger, "REST API TLS certificate renewal is rolling the Deployment")
-		return result, nil
-	}
-
-	// Roll the Deployment when the user-provided REST API TLS secret was
-	// rotated, so the Schema Registry JVM reloads the JKS keystore.
-	result, err = r.handleUserTLSSecretRotation(ctx, instance, logger)
-	if err != nil {
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
-	if result.RequeueAfter > 0 {
-		r.setProgressingStatus(ctx, instance, origStatus, logger, "User-provided TLS secret rotation is rolling the Deployment")
-		return result, nil
+	updatedDep, tlsRecheck, result, done, err := r.convergeWorkload(ctx, instance, effectiveInstance, strimziClusterName, origStatus, logger)
+	if done {
+		return result, err
 	}
 	servingNeedsRecheck, err := r.updateStatus(ctx, instance, origStatus, logger, updatedDep)
 	if err != nil {
@@ -898,6 +805,128 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{RequeueAfter: requeueAfter}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// convergeWorkload creates or updates the Deployment, then runs the secret,
+// certificate and user-TLS rotation handlers in order. It returns the current
+// Deployment and periodic tlsRecheck interval on success, or done=true with
+// the resulting progress/requeue result when the workload changed or failed.
+func (r *StrimziSchemaRegistryReconciler) convergeWorkload(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	effectiveInstance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	strimziClusterName string,
+	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
+	logger logr.Logger,
+) (*apps.Deployment, time.Duration, ctrl.Result, bool, error) {
+	var err error
+	// Check if the Deployment already exists, if not create a new one
+	found := &apps.Deployment{}
+	err = r.Get(ctx, types.NamespacedName{Name: instance.Name + deploySuffix, Namespace: instance.Namespace}, found)
+	if err != nil && errors.IsNotFound(err) {
+		// Define a new Deployment
+		deployment, err := r.createDeployment(effectiveInstance, ctx, logger)
+		if err != nil {
+			logger.Error(err, "Failed to create deployment")
+			res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return nil, 0, res, true, err
+		}
+		err = r.Create(ctx, deployment)
+		if err != nil {
+			logger.Error(err, "Failed to create new Deployment", "Deployment.Namespace", deployment.Namespace, "Deployment.Name", deployment.Name)
+			res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return nil, 0, res, true, err
+		}
+		// Deployment created successfully - return and requeue
+		logger.Info("Deployment created successfully", "Deployment.Namespace", deployment.Namespace, "Deployment.Name", deployment.Name)
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "Schema Registry Deployment was created; waiting for the rollout to become ready")
+		// update the gauge before the early return so it is correct on
+		// the first reconcile instead of lagging one reconcile behind.
+		r.updateInstanceCountMetric(ctx)
+		return nil, 0, ctrl.Result{RequeueAfter: time.Second}, true, nil
+	} else if err != nil {
+		logger.Error(err, "Failed to get Deployment")
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, 0, res, true, err
+	}
+
+	// a same-name Deployment that is not controlled by this exact CR is
+	// a hard conflict. Never update it, roll it, or migrate its selector.
+	if _, err = r.ensureManagedBy(instance, found, "Deployment", ownershipPolicyRejectUnowned); err != nil {
+		logger.Error(err, "Refusing to modify a Deployment not owned by this StrimziSchemaRegistry")
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, 0, res, true, err
+	}
+
+	// Deployment exists — reconcile spec changes BEFORE the rotation
+	// handlers. The rotation handlers patch mounts and rollout annotations on
+	// the live Deployment; running them first would patch the STALE spec and
+	// roll pods with a broken intermediate state (e.g. a PKCS12 keystore
+	// mounted while SCHEMA_REGISTRY_SSL_KEYSTORE_LOCATION still points at the
+	// JKS file) followed by a second rollout once the spec change landed. With
+	// the spec reconciled first, a rotation rollout is applied on the next
+	// pass against the current spec — never before it.
+	deploymentBase := found.DeepCopy()
+	updatedDep, specChanged, err := r.updateExistingDeployment(effectiveInstance, ctx, logger, found)
+	if err != nil {
+		logger.Error(err, "Failed to reconcile deployment spec changes")
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, 0, res, true, err
+	}
+	if specChanged {
+		// Patch from the snapshot taken before updateExistingDeployment
+		// mutated found: a merge patch carries only the drifted fields and
+		// cannot overwrite concurrent edits from other controllers.
+		if err = r.Patch(ctx, updatedDep, client.MergeFrom(deploymentBase)); err != nil {
+			logger.Error(err, "Failed to update deployment after spec change")
+			res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return nil, 0, res, true, err
+		}
+		monitoring.StrimziSchemaRegistryDeploymentUpdateTotal.Inc()
+		logger.Info("Deployment updated after spec change", "Deployment.Name", instance.Name+deploySuffix, "Deployment.Namespace", instance.Namespace)
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "Schema Registry spec changed; Deployment rollout is in progress")
+		// keep the gauge correct on the early-return path too.
+		r.updateInstanceCountMetric(ctx)
+		return updatedDep, 0, ctrl.Result{RequeueAfter: time.Second}, true, nil
+	}
+
+	// Handle secret rotation if user or cluster CA secrets have changed.
+	result, err := r.handleSecretRotation(ctx, instance, logger, strimziClusterName)
+	if err != nil {
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, 0, res, true, err
+	}
+	if result.RequeueAfter > 0 {
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "Kafka credential or cluster CA rotation is rolling the Deployment")
+		return updatedDep, 0, result, true, nil
+	}
+
+	// Renew the operator-managed REST API TLS certificate when it is close to
+	// expiry, so the Schema Registry never serves an expired certificate.
+	// tlsRecheck is the periodic requeue interval that keeps the expiry check
+	// running even when no watch event ever fires again.
+	result, tlsRecheck, err := r.handleTLSCertExpiry(ctx, instance, logger, strimziClusterName)
+	if err != nil {
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, 0, res, true, err
+	}
+	if result.RequeueAfter > 0 {
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "REST API TLS certificate renewal is rolling the Deployment")
+		return updatedDep, tlsRecheck, result, true, nil
+	}
+
+	// Roll the Deployment when the user-provided REST API TLS secret was
+	// rotated, so the Schema Registry JVM reloads the JKS keystore.
+	result, err = r.handleUserTLSSecretRotation(ctx, instance, logger)
+	if err != nil {
+		res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		return nil, 0, res, true, err
+	}
+	if result.RequeueAfter > 0 {
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "User-provided TLS secret rotation is rolling the Deployment")
+		return updatedDep, tlsRecheck, result, true, nil
+	}
+	return updatedDep, tlsRecheck, ctrl.Result{}, false, nil
 }
 
 // updateStatus computes the Ready and Serving conditions from the Deployment
