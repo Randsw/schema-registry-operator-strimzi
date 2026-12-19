@@ -1876,6 +1876,56 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSecretData(
 	return true, nil
 }
 
+// kafkaWatchPredicate filters Kafka CR updates down to the inputs the
+// reconciler actually consumes: the Kafka spec, status.listeners (bootstrap
+// addresses and certs) and Ready conditions. High-frequency status churn such
+// as cluster IDs, operator versions or unrelated conditions no longer fans
+// out a List per CR. Create/Delete/Generic events pass through.
+func kafkaWatchPredicate() predicate.Funcs {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return true },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+		GenericFunc: func(event.GenericEvent) bool { return true },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldKafka, oldOK := e.ObjectOld.(*kafka.Kafka)
+			newKafka, newOK := e.ObjectNew.(*kafka.Kafka)
+			if !oldOK || !newOK {
+				return true
+			}
+			if !equality.Semantic.DeepEqual(oldKafka.Spec, newKafka.Spec) {
+				return true
+			}
+			if !equality.Semantic.DeepEqual(kafkaStatusListeners(oldKafka), kafkaStatusListeners(newKafka)) {
+				return true
+			}
+			return !equality.Semantic.DeepEqual(kafkaReadyConditions(oldKafka), kafkaReadyConditions(newKafka))
+		},
+	}
+}
+
+// kafkaStatusListeners returns the Kafka status listeners, tolerating a nil
+// status (a freshly created CR Strimzi has not reconciled yet).
+func kafkaStatusListeners(k *kafka.Kafka) []kafka.ListenerStatus {
+	if k == nil || k.Status == nil {
+		return nil
+	}
+	return k.Status.Listeners
+}
+
+// kafkaReadyConditions returns only the Ready conditions of the Kafka status.
+func kafkaReadyConditions(k *kafka.Kafka) []kafka.Condition {
+	if k == nil || k.Status == nil {
+		return nil
+	}
+	var ready []kafka.Condition
+	for _, condition := range k.Status.Conditions {
+		if condition.Type == "Ready" {
+			ready = append(ready, condition)
+		}
+	}
+	return ready
+}
+
 // kafkaWatchMapper returns the function SetupWithManager installs for the
 // Kafka watch: the injected KafkaWatchMapper when set, otherwise the
 // production name-based mapper. Keeping the mapper behind this accessor means
@@ -2116,6 +2166,43 @@ func (r *StrimziSchemaRegistryReconciler) mapSecretToRequests(ctx context.Contex
 	return requests
 }
 
+// secretEventRelevant is the cheap Secret pre-filter: before mapping a
+// cluster-wide Secret event to CR Lists, accept only secrets that can affect a
+// Schema Registry: Strimzi-labelled secrets (KafkaUser, cluster CA), cluster
+// CA name suffixes, PEM/JKS/PKCS12 TLS secrets, and KafkaUser credential
+// material. Unrelated Secrets in a busy cluster are dropped here.
+func secretEventRelevant(obj client.Object) bool {
+	if obj == nil {
+		return false
+	}
+	for key := range obj.GetLabels() {
+		if key == strimziClusterLabel || strings.HasPrefix(key, "strimzi.io/") {
+			return true
+		}
+	}
+	name := obj.GetName()
+	if strings.HasSuffix(name, clusterCASuffix) || strings.HasSuffix(name, clusterCAKeySuffix) {
+		return true
+	}
+	secret, ok := obj.(*v1.Secret)
+	if !ok {
+		return true
+	}
+	if secret.Type == v1.SecretTypeTLS {
+		return true
+	}
+	for _, key := range []string{
+		"tls.crt", "tls.key",
+		"tls-keystore.jks", "tls-keystore.p12",
+		"sasl.jaas.config", "user.crt", "user.key", "user.p12",
+	} {
+		if _, ok := secret.Data[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // secretWatchPredicate filters Secret events before they reach
 // mapSecretToRequests. Secrets the operator controls (the <name>-jks and
 // <name>-tls outputs and the derived <tlssecretname>-jks) are written by
@@ -2123,9 +2210,10 @@ func (r *StrimziSchemaRegistryReconciler) mapSecretToRequests(ctx context.Contex
 // suppressed so the operator's own writes cannot re-enqueue the CR and form
 // a reconcile loop. Their Delete events pass through so a manually deleted
 // output secret is observed and recreated — mapSecretToRequests resolves the
-// owning CR from the controller owner reference. Secrets the operator does
-// not control (user-provided TLS secrets, Strimzi CA/user secrets) keep
-// flowing for every event type.
+// owning CR from the controller owner reference. Uncontrolled secrets are
+// pre-filtered by secretEventRelevant so unrelated cluster-wide Secret churn
+// never reaches the mapper; Strimzi CA/user secrets and all valid user TLS
+// secret shapes keep flowing for every event type.
 func secretWatchPredicate() predicate.Funcs {
 	operatorControlled := func(obj client.Object) bool {
 		owner := metav1.GetControllerOf(obj)
@@ -2135,21 +2223,35 @@ func secretWatchPredicate() predicate.Funcs {
 	}
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool {
-			return !operatorControlled(e.Object)
+			if operatorControlled(e.Object) {
+				return false
+			}
+			return secretEventRelevant(e.Object)
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			// Uncontrolled (user/Strimzi) secrets always flow. For an
-			// operator-controlled secret, only a data change is interesting:
-			// this lets manual corruption enqueue reconciliation while
-			// metadata-only updates and the operator's own no-op writes do
-			// not form a reconcile loop. An ownership transition is also
-			// surfaced so a stripped owner reference is noticed.
-			if !operatorControlled(e.ObjectNew) {
+			oldControlled := operatorControlled(e.ObjectOld)
+			newControlled := operatorControlled(e.ObjectNew)
+			if oldControlled && !newControlled {
+				// Ownership was stripped: surface the transition so the
+				// mapper can re-evaluate the secret.
 				return true
 			}
-			if !operatorControlled(e.ObjectOld) {
+			if !newControlled {
+				if oldControlled {
+					return true
+				}
+				// Uncontrolled to uncontrolled: an unrelated Secret is
+				// rejected; a relevant secret passes. Comparing both sides
+				// lets a valid TLS secret whose data was corrupted flow so
+				// validation can report InvalidTLSSecret.
+				return secretEventRelevant(e.ObjectOld) || secretEventRelevant(e.ObjectNew)
+			}
+			if !oldControlled {
 				return true
 			}
+			// Operator-controlled on both sides: only a data change is
+			// interesting. Metadata-only updates and the operator's own
+			// no-op writes do not form a reconcile loop.
 			oldSecret, oldOK := e.ObjectOld.(*v1.Secret)
 			newSecret, newOK := e.ObjectNew.(*v1.Secret)
 			if !oldOK || !newOK {
@@ -2164,7 +2266,10 @@ func secretWatchPredicate() predicate.Funcs {
 			return true
 		},
 		GenericFunc: func(e event.GenericEvent) bool {
-			return !operatorControlled(e.Object)
+			if operatorControlled(e.Object) {
+				return false
+			}
+			return secretEventRelevant(e.Object)
 		},
 	}
 }
@@ -2209,6 +2314,7 @@ func (r *StrimziSchemaRegistryReconciler) SetupWithManager(mgr ctrl.Manager) err
 		Watches(
 			&kafka.Kafka{},
 			handler.EnqueueRequestsFromMapFunc(r.kafkaWatchMapper()),
+			builder.WithPredicates(kafkaWatchPredicate()),
 		).
 		Watches(
 			&kafka.KafkaUser{},
