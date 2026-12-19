@@ -4111,7 +4111,7 @@ spec:
             - fieldPath: .template.spec.containers
               message: spec.template.spec.containers[0].image is required
               rule: has(self.template.spec.containers) && self.template.spec.containers.size()
-                > 0 && self.template.spec.containers[0].image != ''
+                > 0 && size(self.template.spec.containers[0].image) > 0
             - fieldPath: .template.spec.hostNetwork
               message: 'spec.template.spec.hostNetwork is not allowed: the Schema
                 Registry pod must not share the host network namespace'
