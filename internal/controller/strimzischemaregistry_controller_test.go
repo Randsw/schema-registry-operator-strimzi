@@ -2207,13 +2207,11 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 		})
 	})
 
-	// the unsupported multi-replica HTTPS combination (replicas > 1
-	// with securehttp and no user-provided TLS secret) is now rejected by the
-	// CRD CEL validation rules at admission time, so it can no longer be
-	// created through the API server. The controller-side defense-in-depth
-	// behavior (InvalidSpec, no Deployment) is covered by the fake-client test
-	// TestReconcileSkipsMultiReplicaHTTPSWithoutUserTLSSecret in k8s_test.go,
-	// and the admission-time rejection by crdvalidation_test.go.
+	// Multi-replica HTTPS uses the per-ordinal topology and is covered by
+	// https_multireplica_test.go and the multi-replica HTTPS e2e scenario.
+	// The rejected shared-tlssecretname and >16-replica combinations are
+	// covered by the fake-client test
+	// TestReconcileSkipsMultiReplicaHTTPSWithSharedUserTLSSecret and CEL tests.
 
 	// arbitrary configuration escape hatch.
 	Context("When reconciling with spec.configuration", func() {

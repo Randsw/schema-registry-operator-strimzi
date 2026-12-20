@@ -1,7 +1,8 @@
 # Per-pod identities for multi-replica HTTPS (design)
 
-Status: proposed, not implemented. Multi-replica `securehttp: true` remains
-rejected by admission and by the operator until the work below lands.
+Status: implemented. Multi-replica `securehttp: true` uses the per-ordinal
+Deployment / headless Service / TLS Secret topology described below (capped at
+16 replicas; a single shared `spec.tlssecretname` remains rejected).
 
 ## Problem
 
@@ -92,11 +93,9 @@ For `securehttp: true` with `replicas: N` (N > 1 after validation is lifted):
 - Single-replica HTTPS and all plain-HTTP multi-replica CRs keep the existing
   single-Deployment shape; the ordinal topology only applies when
   `securehttp: true` and `replicas > 1`.
-- The admission rule and controller validation that currently reject the
-  combination stay in place until the ordinal reconciler, per-replica
-  certificate lifecycle and e2e coverage are implemented together. The
-  documented rejection and `ReplicasRequireUserTLSSecret` reason remain the
-  compatibility contract until then.
+- The ordinal reconciler, per-replica certificate lifecycle and e2e coverage
+  landed together; the former multi-replica HTTPS rejection was replaced by
+  the 16-replica cap and the shared-`tlssecretname` rejection.
 - Validation should cap `replicas` at a documented maximum for HTTPS (for
   example 16) to bound object count and rollout time; plain HTTP keeps the
   current unbounded `replicas` behavior.

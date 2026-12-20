@@ -176,7 +176,11 @@ func (r *StrimziSchemaRegistryReconciler) schemaRegistryTLSConfig(
 	// (e.g. a pre-built JKS secret). Never fall back to the cluster CA for a
 	// user secret: a TLS verification failure would otherwise flip Ready to
 	// False for a perfectly healthy user-certificate deployment.
-	if name := effectiveTLSSecretName(instance); name != "" {
+	tlsSecretName := effectiveTLSSecretName(instance)
+	if isOrdinalHTTPS(instance) && instance.Spec.Certificate != nil {
+		tlsSecretName = certManagerTLSSecretNameForOrdinal(instance, 0)
+	}
+	if name := tlsSecretName; name != "" {
 		secret := &corev1.Secret{}
 		if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: instance.Namespace}, secret); err != nil {
 			logger.V(1).Info("Cannot verify the REST API certificate: TLS secret unavailable", "Secret.Name", name, "Reason", err)

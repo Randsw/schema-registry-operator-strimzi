@@ -556,6 +556,16 @@ func (cp *CertProcessor) CreateKeystore(ctx context.Context, userCACert string, 
 // ctx is honoured with explicit cancellation checks around the RSA key
 // generation and the JKS encoding (B5).
 func (cp *CertProcessor) GenerateTLSforHTTP(ctx context.Context, caCert string, caKey string, password string, name string, namespace string) ([]byte, string, error) {
+	return cp.GenerateTLSforHTTPWithDNSNames(ctx, caCert, caKey, password, name, namespace)
+}
+
+// GenerateTLSforHTTPWithDNSNames is GenerateTLSforHTTP with additional DNS
+// SANs appended to the standard <name>.<namespace> service names. It is used
+// by the per-ordinal multi-replica HTTPS topology so each replica certificate
+// covers its own ordinal headless-Service names plus the shared client
+// Service names (clients verify the ClusterIP Service DNS while peers verify
+// the ordinal DNS).
+func (cp *CertProcessor) GenerateTLSforHTTPWithDNSNames(ctx context.Context, caCert string, caKey string, password string, name string, namespace string, extraDNSNames ...string) ([]byte, string, error) {
 	// Validate the DNS identity inputs. name is the CR name — which may
 	// itself contain dots (e.g. my.registry) — and namespace the CR
 	// namespace; the certificate SANs are built from <name>.<namespace>, so
@@ -596,7 +606,7 @@ func (cp *CertProcessor) GenerateTLSforHTTP(ctx context.Context, caCert string, 
 	}
 
 	// Generate server private key and CSR
-	serverKey, csr, err := cp.generateCSR(name, namespace)
+	serverKey, csr, err := cp.generateCSRWithDNSNames(name, namespace, extraDNSNames)
 	if err != nil {
 		cp.log.Error(err, "Failed to generate CSR")
 		return nil, "", err
@@ -815,6 +825,12 @@ func clampCommonName(name string) string {
 // Subject CommonName carries the full CR name clamped to the 64-character
 // PKI limit.
 func (cp *CertProcessor) generateCSR(name, namespace string) (*rsa.PrivateKey, *x509.CertificateRequest, error) {
+	return cp.generateCSRWithDNSNames(name, namespace, nil)
+}
+
+// generateCSRWithDNSNames is generateCSR with additional deduplicated DNS
+// SANs appended to the standard service names.
+func (cp *CertProcessor) generateCSRWithDNSNames(name, namespace string, extraDNSNames []string) (*rsa.PrivateKey, *x509.CertificateRequest, error) {
 	// Generate server private key. The key size is the package-level
 	// rsaKeyBits (2048 by default, B18) instead of a hardcoded 4096.
 	serverKey, err := rsa.GenerateKey(cryptorand.Reader, rsaKeyBits)
@@ -822,6 +838,21 @@ func (cp *CertProcessor) generateCSR(name, namespace string) (*rsa.PrivateKey, *
 		return nil, nil, err
 	}
 	serviceName := name + "." + namespace
+	dnsNames := []string{name, serviceName, serviceName + ".svc", serviceName + ".svc.cluster.local"}
+	seen := make(map[string]struct{}, len(dnsNames)+len(extraDNSNames))
+	for _, dnsName := range dnsNames {
+		seen[dnsName] = struct{}{}
+	}
+	for _, dnsName := range extraDNSNames {
+		if dnsName == "" {
+			continue
+		}
+		if _, ok := seen[dnsName]; ok {
+			continue
+		}
+		seen[dnsName] = struct{}{}
+		dnsNames = append(dnsNames, dnsName)
+	}
 	// Create CSR template. The DNS names cover the standard Kubernetes
 	// service DNS forms; the non-standard <name>.<namespace>.svc.cluster
 	// entry is not included (B22) — it is not a resolvable name and only
@@ -831,7 +862,7 @@ func (cp *CertProcessor) generateCSR(name, namespace string) (*rsa.PrivateKey, *
 			Organization: []string{"Schema Registry"},
 			CommonName:   clampCommonName(name),
 		},
-		DNSNames: []string{name, serviceName, serviceName + ".svc", serviceName + ".svc.cluster.local"},
+		DNSNames: dnsNames,
 	}
 	// Create CSR
 	csrDER, err := x509.CreateCertificateRequest(cryptorand.Reader, csrTemplate, serverKey)

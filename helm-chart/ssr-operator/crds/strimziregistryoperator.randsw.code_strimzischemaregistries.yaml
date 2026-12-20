@@ -4101,10 +4101,13 @@ spec:
                 (mTLS) is only supported over HTTPS'
               rule: '!has(self.clientauth) || !self.clientauth || self.securehttp'
             - fieldPath: .replicas
-              message: 'spec.replicas > 1 with spec.securehttp is temporarily unsupported:
-                a secure self-contained peer identity and trust model is not implemented
-                yet'
-              rule: '!(has(self.replicas) && self.replicas > 1 && self.securehttp)'
+              message: spec.replicas must be at most 16 when spec.securehttp is true
+              rule: '!(has(self.replicas) && self.replicas > 16 && self.securehttp)'
+            - fieldPath: .tlssecretname
+              message: spec.replicas > 1 with spec.securehttp requires per-replica
+                certificates; spec.tlssecretname provides a single shared key pair
+              rule: '!(has(self.replicas) && self.replicas > 1 && self.securehttp
+                && has(self.tlssecretname) && self.tlssecretname.size() > 0)'
             - fieldPath: .certificate
               message: 'spec.certificate and spec.tlssecretname are mutually exclusive:
                 choose operator-managed cert-manager issuance or a user-provided TLS
@@ -4188,6 +4191,29 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
+              ordinalReplicas:
+                items:
+                  properties:
+                    deployment:
+                      type: string
+                    desiredReplicas:
+                      format: int32
+                      type: integer
+                    index:
+                      format: int32
+                      type: integer
+                    ready:
+                      type: boolean
+                    readyReplicas:
+                      format: int32
+                      type: integer
+                    tlsSecret:
+                      type: string
+                  required:
+                  - deployment
+                  - index
+                  type: object
+                type: array
               readyReplicas:
                 format: int32
                 type: integer

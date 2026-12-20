@@ -70,7 +70,8 @@ type CertificateConfig struct {
 // the resource is applied. The controller re-checks the same invariants as
 // defense-in-depth (e.g. for CRDs served without these rules).
 // +kubebuilder:validation:XValidation:rule="!has(self.clientauth) || !self.clientauth || self.securehttp",message="spec.clientauth requires spec.securehttp: client authentication (mTLS) is only supported over HTTPS",fieldPath=".clientauth"
-// +kubebuilder:validation:XValidation:rule="!(has(self.replicas) && self.replicas > 1 && self.securehttp)",message="spec.replicas > 1 with spec.securehttp is temporarily unsupported: a secure self-contained peer identity and trust model is not implemented yet",fieldPath=".replicas"
+// +kubebuilder:validation:XValidation:rule="!(has(self.replicas) && self.replicas > 16 && self.securehttp)",message="spec.replicas must be at most 16 when spec.securehttp is true",fieldPath=".replicas"
+// +kubebuilder:validation:XValidation:rule="!(has(self.replicas) && self.replicas > 1 && self.securehttp && has(self.tlssecretname) && self.tlssecretname.size() > 0)",message="spec.replicas > 1 with spec.securehttp requires per-replica certificates; spec.tlssecretname provides a single shared key pair",fieldPath=".tlssecretname"
 // +kubebuilder:validation:XValidation:rule="!(has(self.certificate) && has(self.tlssecretname) && self.tlssecretname.size() > 0)",message="spec.certificate and spec.tlssecretname are mutually exclusive: choose operator-managed cert-manager issuance or a user-provided TLS secret",fieldPath=".certificate"
 // +kubebuilder:validation:XValidation:rule="!has(self.certificate) || self.securehttp",message="spec.certificate requires spec.securehttp: cert-manager issues the REST API serving certificate",fieldPath=".certificate"
 // +kubebuilder:validation:XValidation:rule="has(self.template.spec.containers) && self.template.spec.containers.size() > 0",message="spec.template.spec.containers must contain the Schema Registry container",fieldPath=".template.spec.containers"
@@ -220,6 +221,12 @@ type StrimziSchemaRegistrySpec struct {
 	// advertised host.name is resolved per pod through the downward API
 	// (status.podIP), so each replica advertises a unique address.
 	//
+	// With securehttp=true and replicas > 1 the operator renders the
+	// per-ordinal topology: one single-replica Deployment, headless Service and
+	// per-replica TLS Secret per ordinal, with host.name set to the stable
+	// <name>-<i>.<namespace>.svc identity. The maximum is 16 replicas in that
+	// mode; plain HTTP replicas stay unbounded.
+	//
 	// When unset, the operator starts with one replica but does not pin the
 	// count: manual scaling (kubectl scale, HPA) is preserved. Setting this
 	// field makes the CR the source of truth and the operator enforces it.
@@ -296,6 +303,33 @@ type NetworkPolicy struct {
 	AllowCrossNamespaceIngress bool `json:"allowcrossnamespaceingress,omitempty"`
 }
 
+// OrdinalReplicaStatus reports the observed state of one ordinal Deployment
+// in the multi-replica HTTPS topology. It is omitted in single-Deployment mode.
+type OrdinalReplicaStatus struct {
+	// Index is the ordinal replica index (0..replicas-1).
+	Index int32 `json:"index"`
+
+	// Deployment is the name of the ordinal Deployment (<name>-<index>).
+	Deployment string `json:"deployment"`
+
+	// ReadyReplicas is the number of ready replicas reported by the Deployment.
+	// +optional
+	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
+
+	// DesiredReplicas is the desired replica count of the Deployment (1).
+	// +optional
+	DesiredReplicas int32 `json:"desiredReplicas,omitempty"`
+
+	// Ready reports whether this ordinal Deployment is ready on its current
+	// generation.
+	// +optional
+	Ready bool `json:"ready,omitempty"`
+
+	// TLSSecret is the REST API TLS Secret mounted by this ordinal replica.
+	// +optional
+	TLSSecret string `json:"tlsSecret,omitempty"`
+}
+
 // StrimziSchemaRegistryStatus defines the observed state of StrimziSchemaRegistry
 type StrimziSchemaRegistryStatus struct {
 	//Conditions represent the observation of Schema Registry's current state
@@ -314,9 +348,14 @@ type StrimziSchemaRegistryStatus struct {
 	Replicas int32 `json:"replicas,omitempty"`
 
 	// ReadyReplicas is the number of ready Schema Registry replicas reported
-	// by the managed Deployment.
+	// by the managed Deployment(s).
 	// +optional
 	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
+
+	// OrdinalReplicas surfaces per-replica readiness for the multi-replica
+	// HTTPS ordinal topology. It is omitted for single-Deployment mode.
+	// +optional
+	OrdinalReplicas []OrdinalReplicaStatus `json:"ordinalReplicas,omitempty"`
 
 	// DeploymentStrategy is the rollout strategy observed on the managed
 	// Deployment (for example RollingUpdate or Recreate).

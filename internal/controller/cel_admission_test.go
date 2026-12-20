@@ -16,7 +16,7 @@ import (
 // exercise the generated CEL rules through a real API server,
 // not only through the controller re-check.
 var _ = Describe("CEL admission rules", func() {
-	It("rejects multi-replica HTTPS at admission", func() {
+	It("accepts multi-replica HTTPS with operator-managed per-replica certificates", func() {
 		ctx := context.Background()
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cel-multireplica"}}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
@@ -32,10 +32,7 @@ var _ = Describe("CEL admission rules", func() {
 				}},
 			},
 		}
-		err := k8sClient.Create(ctx, cr)
-		Expect(err).To(HaveOccurred(), "the API server must reject multi-replica HTTPS")
-		Expect(err.Error()).To(ContainSubstring("replicas"),
-			"the CEL message must name the rejected replicas/securehttp combination")
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed(), "multi-replica HTTPS is supported via the per-ordinal topology")
 	})
 })
 
@@ -80,12 +77,35 @@ var _ = Describe("CEL admission rules table", func() {
 			},
 		},
 		{
-			name: "securehttp rejects multiple replicas",
+			name: "securehttp accepts multiple replicas",
 			mutate: func(s *strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec) {
 				s.SecureHTTP = true
 				s.Replicas = ptr.To(int32(2))
 			},
-			wantError: "spec.replicas > 1 with spec.securehttp",
+		},
+		{
+			name: "securehttp accepts the 16 replica maximum",
+			mutate: func(s *strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec) {
+				s.SecureHTTP = true
+				s.Replicas = ptr.To(int32(16))
+			},
+		},
+		{
+			name: "securehttp rejects more than 16 replicas",
+			mutate: func(s *strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec) {
+				s.SecureHTTP = true
+				s.Replicas = ptr.To(int32(17))
+			},
+			wantError: "spec.replicas must be at most 16 when spec.securehttp is true",
+		},
+		{
+			name: "securehttp multiple replicas with shared tlssecretname is rejected",
+			mutate: func(s *strimziregistryoperatorv1beta1.StrimziSchemaRegistrySpec) {
+				s.SecureHTTP = true
+				s.Replicas = ptr.To(int32(2))
+				s.TLSSecretName = "user-tls"
+			},
+			wantError: "requires per-replica certificates",
 		},
 		{
 			name: "multiple replicas without securehttp are accepted",

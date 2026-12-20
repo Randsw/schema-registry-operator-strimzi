@@ -397,6 +397,22 @@ func (r *StrimziSchemaRegistryReconciler) buildDeploymentSpec(
 	auth kafkaAuth,
 	logger logr.Logger,
 ) (*apps.Deployment, []string, error) {
+	return r.buildDeploymentSpecWithOrdinal(instance, kafkaBootstrapServer, kafkaClusterName,
+		jksResourceVersion, saslUserResourceVersion, tlsResourceVersion, TLSSecretName, auth, nil, logger)
+}
+
+func (r *StrimziSchemaRegistryReconciler) buildDeploymentSpecWithOrdinal(
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	kafkaBootstrapServer string,
+	kafkaClusterName string,
+	jksResourceVersion string,
+	saslUserResourceVersion string,
+	tlsResourceVersion string,
+	TLSSecretName string,
+	auth kafkaAuth,
+	ordinal *int,
+	logger logr.Logger,
+) (*apps.Deployment, []string, error) {
 	// Deep-copy the pod template: instance comes from the controller-runtime
 	// cache, and a plain struct copy shares the Containers slice backing array
 	// (and resource maps) with the cached CR object. The mutations below (env,
@@ -410,7 +426,11 @@ func (r *StrimziSchemaRegistryReconciler) buildDeploymentSpec(
 	applySecurePodDefaults(&podSpec)
 
 	// Build pod environment, volumes, and probes
-	podEnv, configOverridden := buildPodEnv(instance, kafkaBootstrapServer, TLSSecretName, auth)
+	hostNameOverride := ""
+	if ordinal != nil {
+		hostNameOverride = ordinalHostName(instance, *ordinal)
+	}
+	podEnv, configOverridden := buildPodEnvWithHostName(instance, kafkaBootstrapServer, TLSSecretName, auth, hostNameOverride)
 	podVolume, containerVolumeMount := buildPodVolumes(instance, TLSSecretName, auth)
 
 	listenerPort, scheme := listenerPortAndScheme(instance)
@@ -465,6 +485,18 @@ func (r *StrimziSchemaRegistryReconciler) buildDeploymentSpec(
 	podSpec.Spec.Containers[0].VolumeMounts = mergeVolumeMounts(containerVolumeMount, podSpec.Spec.Containers[0].VolumeMounts)
 	podSpec.Spec.Volumes = mergeVolumes(podVolume, podSpec.Spec.Volumes)
 	ls := labelsForStrimziSchemaRegistryOperator(instance.Name, instance.Spec.Template.Spec.Containers[0].Image, kafkaClusterName)
+	selectorLabels := selectorLabelsForStrimziSchemaRegistryOperator(instance.Name)
+	resourceName := instance.Name + deploySuffix
+	specHash := computeSpecHash(instance)
+	if ordinal != nil {
+		index := strconv.Itoa(*ordinal)
+		ls[replicaIndexLabel] = index
+		selectorLabels[replicaIndexLabel] = index
+		resourceName = ordinalResourceName(instance, *ordinal)
+		// Replica count changes must not roll the existing ordinal pods on
+		// scale-up; ordinal topology changes are handled by ordinal creation.
+		specHash = computeSpecHashWithoutReplicas(instance)
+	}
 	// Operator labels override user labels on conflicting keys; the
 	// Deployment selector uses the stable identity subset only, so user
 	// labels never narrow or break the selector.
@@ -491,24 +523,43 @@ func (r *StrimziSchemaRegistryReconciler) buildDeploymentSpec(
 	}
 
 	// Compute spec hash and store it in annotation to detect spec changes on subsequent reconciliations.
-	podSpec.Annotations[keyPrefix+"/specHash"] = computeSpecHash(instance)
+	podSpec.Annotations[keyPrefix+"/specHash"] = specHash
 
+	replicas := effectiveReplicas(instance)
+	var strategy apps.DeploymentStrategy
+	if ordinal != nil {
+		replicas = 1
+		// A single-replica ordinal must not overlap old and new pods under the
+		// same headless-Service identity: Schema Registry uses host.name as
+		// its group identity, and two concurrent pods with the same ordinal
+		// DNS name cause a leader-election rebalance storm and a stuck
+		// rollout. Scale the old pod down before creating the replacement;
+		// other ordinals keep serving through the shared Service.
+		strategy = apps.DeploymentStrategy{
+			Type: apps.RollingUpdateDeploymentStrategyType,
+			RollingUpdate: &apps.RollingUpdateDeployment{
+				MaxSurge:       ptr.To(intstr.FromInt32(0)),
+				MaxUnavailable: ptr.To(intstr.FromInt32(1)),
+			},
+		}
+	}
 	dep := &apps.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      instance.Name + deploySuffix,
+			Name:      resourceName,
 			Namespace: instance.Namespace,
 			Labels:    ls,
 			Annotations: map[string]string{
-				keyPrefix + "/specHash": computeSpecHash(instance),
+				keyPrefix + "/specHash": specHash,
 			},
 		},
 		Spec: apps.DeploymentSpec{
 			// The desired replica count comes from spec.replicas; an
 			// unset value defaults to 1, matching the Deployment API default
 			// so CRs created before the field existed behave unchanged.
-			Replicas: ptr.To(effectiveReplicas(instance)),
+			Replicas: ptr.To(replicas),
+			Strategy: strategy,
 			Selector: &metav1.LabelSelector{
-				MatchLabels: selectorLabelsForStrimziSchemaRegistryOperator(instance.Name),
+				MatchLabels: selectorLabels,
 			},
 			Template: podSpec,
 		},
@@ -572,7 +623,7 @@ func effectiveKeystoreType(instance *strimziregistryoperatorv1beta1.StrimziSchem
 // material, so spec.keystoretype must not change their rendered location or
 // keystore type. Only a pre-built user keystore honors spec.keystoretype.
 func mountedKeystoreType(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry, mountSecretName string) string {
-	if mountSecretName == instance.Name+tlsSecretSuffix || mountSecretName == derivedJKSSecretName(instance) {
+	if isOperatorManagedRESTTLSSecretName(instance, mountSecretName) {
 		return keystoreTypeJKS
 	}
 	return effectiveKeystoreType(instance)
@@ -693,6 +744,10 @@ func appendConfigurationEnv(podEnv []v1.EnvVar, configuration map[string]string)
 // container and returns them along with the spec.configuration keys that were
 // skipped because they are operator-managed.
 func buildPodEnv(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry, kafkaBootstrapServer, TLSSecretName string, auth kafkaAuth) ([]v1.EnvVar, []string) {
+	return buildPodEnvWithHostName(instance, kafkaBootstrapServer, TLSSecretName, auth, "")
+}
+
+func buildPodEnvWithHostName(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry, kafkaBootstrapServer, TLSSecretName string, auth kafkaAuth, hostNameOverride string) ([]v1.EnvVar, []string) {
 	podEnv := []v1.EnvVar{
 		{Name: "SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS", Value: kafkaBootstrapServer},
 		{Name: "SCHEMA_REGISTRY_HOST_NAME", ValueFrom: &v1.EnvVarSource{
@@ -700,6 +755,9 @@ func buildPodEnv(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 				FieldPath: "status.podIP",
 			},
 		}},
+	}
+	if hostNameOverride != "" {
+		podEnv[1] = v1.EnvVar{Name: "SCHEMA_REGISTRY_HOST_NAME", Value: hostNameOverride}
 	}
 
 	// Compatibility level
@@ -836,8 +894,15 @@ func buildPodEnv(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	// ssl.client.authentication replaces the deprecated ssl.client.auth=true
 	// spelling (NONE/REQUESTED/REQUIRED).
 	if instance.Spec.ClientAuth && instance.Spec.SecureHTTP {
+		podEnv = append(podEnv, v1.EnvVar{Name: "SCHEMA_REGISTRY_SSL_CLIENT_AUTHENTICATION", Value: "REQUIRED"})
+	}
+	// Inter-instance peer TLS and REST mTLS both verify certificates against
+	// the cluster-CA truststore. In the ordinal HTTPS topology followers
+	// forward requests to the leader over HTTPS, so the truststore is required
+	// even when clientauth is disabled; omitting it would fall back to the JVM
+	// default truststore and fail system-trust verification.
+	if instance.Spec.SecureHTTP && (instance.Spec.ClientAuth || isOrdinalHTTPS(instance)) {
 		podEnv = append(podEnv,
-			v1.EnvVar{Name: "SCHEMA_REGISTRY_SSL_CLIENT_AUTHENTICATION", Value: "REQUIRED"},
 			v1.EnvVar{Name: "SCHEMA_REGISTRY_SSL_TRUSTSTORE_LOCATION", Value: "/var/schemaregistry/truststore.jks"},
 			v1.EnvVar{Name: "SCHEMA_REGISTRY_SSL_TRUSTSTORE_PASSWORD", ValueFrom: &v1.EnvVarSource{
 				SecretKeyRef: &v1.SecretKeySelector{
@@ -866,7 +931,7 @@ func buildPodVolumes(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegis
 	// KafkaStore JKS secret volume is needed when TLS transport or mTLS
 	// keystore material is required (SSL and SASL_SSL), and also when REST API
 	// mutual TLS is enabled (the cluster-CA truststore is reused for it).
-	if auth.NeedsTruststore || auth.NeedsKeystore || (instance.Spec.ClientAuth && instance.Spec.SecureHTTP) {
+	if auth.NeedsTruststore || auth.NeedsKeystore || clientAuthNeedsTruststoreSecret(instance, auth) {
 		containerVolumeMount = append(containerVolumeMount, v1.VolumeMount{
 			Name:      "tls",
 			MountPath: "/var/schemaregistry",
@@ -1000,11 +1065,14 @@ func authenticationMethodConfigured(configuration map[string]string) bool {
 	return false
 }
 
-// clientAuthNeedsTruststoreSecret reports whether REST API mutual TLS requires
-// an operator-managed cluster-CA truststore secret that is not already produced
-// for the Kafka auth mode (i.e. PLAINTEXT and SASL_PLAINTEXT).
+// clientAuthNeedsTruststoreSecret reports whether the REST API requires an
+// operator-managed cluster-CA truststore secret that is not already produced
+// for the Kafka auth mode (i.e. PLAINTEXT and SASL_PLAINTEXT). Mutual TLS
+// needs it to verify client certificates; the multi-replica HTTPS ordinal
+// topology also needs it so peers verify each other's certificates over
+// inter-instance HTTPS (even when clientauth is disabled).
 func clientAuthNeedsTruststoreSecret(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry, auth kafkaAuth) bool {
-	return instance.Spec.ClientAuth && instance.Spec.SecureHTTP && !auth.NeedsTruststore
+	return instance.Spec.SecureHTTP && (instance.Spec.ClientAuth || isOrdinalHTTPS(instance)) && !auth.NeedsTruststore
 }
 
 // validateKafkaListenerDependency checks that the Kafka listener selected by
@@ -1538,6 +1606,14 @@ func isStaleDerivedJKSSecret(instance *strimziregistryoperatorv1beta1.StrimziSch
 	middle := strings.TrimSuffix(remainder, jksSecretSuffix)
 	if middle == "" {
 		return false
+	}
+	// Ordinal cert-manager derived secrets are current for active ordinals.
+	if isOrdinalHTTPS(instance) && instance.Spec.Certificate != nil && isOrdinalCertManagerDerivedJKSName(instance, secretName) {
+		prefix := instance.Name + "-" + instance.Name + "-cm-tls-"
+		indexPart := strings.TrimSuffix(strings.TrimPrefix(secretName, prefix), jksSecretSuffix)
+		if index, err := strconv.Atoi(indexPart); err == nil {
+			return index >= int(effectiveReplicas(instance))
+		}
 	}
 	// The cert-manager path synthesizes <name>-cm-tls as the effective TLS
 	// secret later in reconciliation, but GC runs before that; compare
@@ -2375,6 +2451,18 @@ func (r *StrimziSchemaRegistryReconciler) reconcileNetworkPolicy(
 // delete-then-create left the secret absent and pod mounts failed.
 func (r *StrimziSchemaRegistryReconciler) createTLSSecret(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	ctx context.Context, logger logr.Logger, clusterName string) (*v1.Secret, bool, error) {
+	return r.createManagedTLSSecret(instance, ctx, logger, clusterName, nil)
+}
+
+// createOrdinalTLSSecret builds the per-ordinal managed REST API TLS secret
+// (<name>-tls-<ordinal>) with ordinal + shared client-Service SANs.
+func (r *StrimziSchemaRegistryReconciler) createOrdinalTLSSecret(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	ctx context.Context, logger logr.Logger, clusterName string, ordinal int) (*v1.Secret, bool, error) {
+	return r.createManagedTLSSecret(instance, ctx, logger, clusterName, &ordinal)
+}
+
+func (r *StrimziSchemaRegistryReconciler) createManagedTLSSecret(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	ctx context.Context, logger logr.Logger, clusterName string, ordinal *int) (*v1.Secret, bool, error) {
 	logger.Info("Creating secret for schema registry TLS")
 	clusterCertSecret := &v1.Secret{}
 	clusterKeySecret := &v1.Secret{}
@@ -2401,6 +2489,13 @@ func (r *StrimziSchemaRegistryReconciler) createTLSSecret(instance *strimziregis
 	clusterCert := string(clusterCertSecret.Data["ca.crt"])
 	clusterKey := string(clusterKeySecret.Data["ca.key"])
 	jksTLSSecretName := instance.Name + tlsSecretSuffix
+	certificateName := instance.Name
+	var extraDNSNames []string
+	if ordinal != nil {
+		jksTLSSecretName = ordinalTLSSecretName(instance, *ordinal)
+		certificateName = ordinalResourceName(instance, *ordinal)
+		extraDNSNames = sharedServiceDNSNames(instance)
+	}
 	existing := &v1.Secret{}
 	exists := false
 	err = r.Get(ctx, types.NamespacedName{Name: jksTLSSecretName, Namespace: instance.Namespace}, existing)
@@ -2416,8 +2511,8 @@ func (r *StrimziSchemaRegistryReconciler) createTLSSecret(instance *strimziregis
 	}
 	logger.Info("Creating keystore for TLS secret", "Secret Name", jksTLSSecretName)
 	cp := certprocessor.NewCertProcessor(logger)
-	TLSKeystore, TLSKeystorePassword, err := cp.GenerateTLSforHTTP(ctx, clusterCert, clusterKey, "",
-		instance.Name, instance.Namespace)
+	TLSKeystore, TLSKeystorePassword, err := cp.GenerateTLSforHTTPWithDNSNames(ctx, clusterCert, clusterKey, "",
+		certificateName, instance.Namespace, extraDNSNames...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -2425,14 +2520,18 @@ func (r *StrimziSchemaRegistryReconciler) createTLSSecret(instance *strimziregis
 	// -tls secret. handleTLSCertExpiry compares it with the current CA
 	// secret's version so a cluster CA rotation renews the REST API
 	// certificate in every auth mode, not only mTLS.
+	tlsSecretLabels := map[string]string{
+		"app":  "strimzi-schema-registry",
+		"user": instance.Name,
+	}
+	if ordinal != nil {
+		tlsSecretLabels[replicaIndexLabel] = strconv.Itoa(*ordinal)
+	}
 	jksTLSSecret := &v1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      jksTLSSecretName,
 			Namespace: instance.Namespace,
-			Labels: map[string]string{
-				"app":  "strimzi-schema-registry",
-				"user": instance.Name,
-			},
+			Labels:    tlsSecretLabels,
 			Annotations: map[string]string{
 				CAVersionKey:    clusterCertSecret.ResourceVersion,
 				caKeyVersionKey: clusterKeySecret.ResourceVersion,
@@ -2501,6 +2600,17 @@ func writeHashf(h hash.Hash64, format string, args ...any) {
 // algorithm rewrites every stored hash value once, which triggers a one-time
 // rollout of existing Schema Registry deployments on operator upgrade.
 func computeSpecHash(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
+	return computeSpecHashWithReplicas(instance, true)
+}
+
+// computeSpecHashWithoutReplicas hashes the same fields as computeSpecHash but
+// omits the replica count. Ordinal HTTPS deployments use it so scaling out or
+// in creates/removes ordinals without rolling the pods of existing ordinals.
+func computeSpecHashWithoutReplicas(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
+	return computeSpecHashWithReplicas(instance, false)
+}
+
+func computeSpecHashWithReplicas(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry, includeReplicas bool) string {
 	h := fnv.New64a()
 
 	writeHash(h, string(instance.Spec.CompatibilityLevel))
@@ -2546,12 +2656,15 @@ func computeSpecHash(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegis
 	}
 	writeHashf(h, "%t", masterEligibility)
 
-	// The replica count is part of the desired Deployment spec, so
+	// The replica count is part of the single-Deployment desired spec, so
 	// changing spec.replicas must trigger a deployment update. Hashed using
 	// the same effective value buildDeploymentSpec emits, so an explicit 1
 	// and an unset replicas (both meaning 1) hash identically and never
-	// cause a spurious rollout.
-	writeHashf(h, "%d", effectiveReplicas(instance))
+	// cause a spurious rollout. Ordinal deployments omit it (see
+	// computeSpecHashWithoutReplicas).
+	if includeReplicas {
+		writeHashf(h, "%d", effectiveReplicas(instance))
+	}
 
 	// Configuration entries are hashed in sorted key order so the hash is
 	// deterministic regardless of map iteration order.

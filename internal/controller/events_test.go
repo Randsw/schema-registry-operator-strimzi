@@ -158,11 +158,11 @@ func TestRecordedEventsCarryNonEmptyAction(t *testing.T) {
 			expectWellFormedEvents(t, recorder.drain())
 		})
 
-		t.Run("ReplicasRequireUserTLSSecret and ReconciliationSkipped", func(t *testing.T) {
+		t.Run("ReplicasRequirePerReplicaTLS and ReconciliationSkipped", func(t *testing.T) {
 			recorder := &capturingEventRecorder{}
 			inst := newTestInstance()
 			inst.Spec.SecureHTTP = true
-			inst.Spec.TLSSecretName = ""
+			inst.Spec.TLSSecretName = "shared-user-tls"
 			inst.Spec.Replicas = ptr.To(int32(3))
 
 			client := fake.NewClientBuilder().WithScheme(scheme).

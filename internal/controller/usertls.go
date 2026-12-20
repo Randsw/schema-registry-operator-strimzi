@@ -174,6 +174,16 @@ func (r *StrimziSchemaRegistryReconciler) buildDerivedJKSSecret(
 	userSecret *v1.Secret,
 	logger logr.Logger,
 ) (*v1.Secret, error) {
+	return r.buildDerivedJKSSecretNamed(ctx, instance, userSecret, derivedJKSSecretName(instance), logger)
+}
+
+func (r *StrimziSchemaRegistryReconciler) buildDerivedJKSSecretNamed(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	userSecret *v1.Secret,
+	derivedName string,
+	logger logr.Logger,
+) (*v1.Secret, error) {
 	cp := certprocessor.NewCertProcessor(logger)
 	keystore, keystorePassword, err := cp.ConvertPEMToJKS(
 		ctx,
@@ -187,7 +197,7 @@ func (r *StrimziSchemaRegistryReconciler) buildDerivedJKSSecret(
 	}
 	derived := &v1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      derivedJKSSecretName(instance),
+			Name:      derivedName,
 			Namespace: instance.Namespace,
 			Labels: map[string]string{
 				"app":  "strimzi-schema-registry",
@@ -229,7 +239,16 @@ func (r *StrimziSchemaRegistryReconciler) ensureDerivedJKSSecret(
 	userSecret *v1.Secret,
 	logger logr.Logger,
 ) error {
-	name := derivedJKSSecretName(instance)
+	return r.ensureDerivedJKSSecretNamed(ctx, instance, userSecret, derivedJKSSecretName(instance), logger)
+}
+
+func (r *StrimziSchemaRegistryReconciler) ensureDerivedJKSSecretNamed(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	userSecret *v1.Secret,
+	name string,
+	logger logr.Logger,
+) error {
 	existing := &v1.Secret{}
 	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: instance.Namespace}, existing)
 	if err == nil {
@@ -243,7 +262,7 @@ func (r *StrimziSchemaRegistryReconciler) ensureDerivedJKSSecret(
 			logger.V(1).Info("Derived JKS secret is up-to-date", "Secret.Name", name)
 			return nil
 		}
-		desired, err := r.buildDerivedJKSSecret(ctx, instance, userSecret, logger)
+		desired, err := r.buildDerivedJKSSecretNamed(ctx, instance, userSecret, name, logger)
 		if err != nil {
 			return err
 		}
@@ -261,7 +280,7 @@ func (r *StrimziSchemaRegistryReconciler) ensureDerivedJKSSecret(
 		logger.Error(err, "Failed to get derived JKS secret", "Secret.Name", name)
 		return err
 	}
-	desired, err := r.buildDerivedJKSSecret(ctx, instance, userSecret, logger)
+	desired, err := r.buildDerivedJKSSecretNamed(ctx, instance, userSecret, name, logger)
 	if err != nil {
 		return err
 	}

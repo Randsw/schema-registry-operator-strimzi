@@ -246,15 +246,26 @@ func certificateValidationError(instance *strimziregistryoperatorv1beta1.Strimzi
 	return ""
 }
 
+// maxHTTPSReplicas caps the per-ordinal HTTPS topology (one Deployment,
+// headless Service and TLS Secret per ordinal) so object count and rollout
+// time stay bounded. Plain HTTP keeps unbounded replicas.
+const maxHTTPSReplicas int32 = 16
+
 // httpsMultiReplicaValidationError returns a non-empty message describing why
-// multi-replica HTTPS is currently unsupported, or an empty string when it is
-// valid. Legacy multi-replica HTTPS advertised ephemeral pod IPs and relied on
-// manual trust plus commonly disabled endpoint identification; that is not a
-// secure, self-contained HA design. It stays rejected until stable
-// per-pod identities, certificates and trust are implemented.
+// the secure HTTP replica configuration is invalid, or an empty string when it
+// is valid. Multi-replica HTTPS uses the per-ordinal topology (per-replica
+// certificates and stable ordinal DNS), so it is capped at maxHTTPSReplicas
+// and cannot use a single shared spec.tlssecretname key pair.
 func httpsMultiReplicaValidationError(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) string {
-	if instance.Spec.SecureHTTP && instance.Spec.Replicas != nil && *instance.Spec.Replicas > 1 {
-		return "spec.replicas > 1 with spec.securehttp is temporarily unsupported: replicas advertise ephemeral pod IPs while forwarding over HTTPS, so a secure self-contained peer identity/trust model is not implemented yet; set replicas to 1 or securehttp to false until stable per-pod identities are available"
+	if !instance.Spec.SecureHTTP {
+		return ""
+	}
+	replicas := effectiveReplicas(instance)
+	if replicas > maxHTTPSReplicas {
+		return fmt.Sprintf("spec.replicas %d with spec.securehttp exceeds the maximum supported value of %d; reduce the replica count", replicas, maxHTTPSReplicas)
+	}
+	if replicas > 1 && instance.Spec.TLSSecretName != "" {
+		return "spec.replicas > 1 with spec.securehttp requires per-replica certificates and cannot use the single shared certificate in spec.tlssecretname; remove spec.tlssecretname (use operator-managed or cert-manager per-ordinal certificates) or set replicas to 1"
 	}
 	return ""
 }
@@ -443,13 +454,17 @@ func (r *StrimziSchemaRegistryReconciler) validateSpec(
 	// forwarding between replicas fails TLS verification (the generated
 	// certificate covers DNS names only, not the per-pod addresses).
 	if msg := httpsMultiReplicaValidationError(instance); msg != "" {
-		logger.Info("Invalid multi-replica HTTPS configuration; skipping reconciliation")
+		reason := "ReplicasRequirePerReplicaTLS"
+		if effectiveReplicas(instance) > maxHTTPSReplicas {
+			reason = "ReplicasLimitExceeded"
+		}
+		logger.Info("Invalid multi-replica HTTPS configuration; skipping reconciliation", "Reason", reason)
 		if err := r.failTerminalStatus(ctx, instance, origStatus, logger, "InvalidSpec",
-			"ReplicasRequireUserTLSSecret", msg, "Validate",
+			reason, msg, "Validate",
 			warningEvent{
 				reason:  "ReconciliationSkipped",
 				action:  "Validate",
-				message: "reconciliation is skipped until the unsupported spec.replicas/spec.securehttp/spec.tlssecretname combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled",
+				message: "reconciliation is skipped until the invalid spec.replicas/spec.securehttp/spec.tlssecretname combination is fixed; an existing Deployment (if any) keeps running with its current configuration and is no longer reconciled",
 			}); err != nil {
 			return nil, ctrl.Result{}, true, err
 		}
@@ -482,7 +497,7 @@ func (r *StrimziSchemaRegistryReconciler) validateSpec(
 	// secret as the effective spec.tlssecretname so the existing PEM→JKS
 	// pipeline, validation and rotation code paths apply unchanged.
 	if instance.Spec.Certificate != nil {
-		ready, certErr := r.reconcileCertificate(ctx, instance, logger)
+		ready, certErr := r.reconcileCertificates(ctx, instance, logger)
 		if certErr != nil {
 			if isCertManagerUnavailable(certErr) {
 				logger.Info("cert-manager is not available; skipping reconciliation", "Reason", certErr)
@@ -508,9 +523,13 @@ func (r *StrimziSchemaRegistryReconciler) validateSpec(
 		}
 		r.setCertificateGatingStatus(ctx, instance, origStatus, logger, true,
 			"Ready", "cert-manager Certificate is Ready")
-		// Use the issued secret through the existing user-TLS machinery.
-		instance = instance.DeepCopy()
-		instance.Spec.TLSSecretName = certManagerTLSSecretName(instance)
+		// In single-Deployment mode use the issued secret through the existing
+		// user-TLS machinery. The ordinal HTTPS topology handles its per-ordinal
+		// Certificate secrets in convergeOrdinalWorkload instead.
+		if !isOrdinalHTTPS(instance) {
+			instance = instance.DeepCopy()
+			instance.Spec.TLSSecretName = certManagerTLSSecretName(instance)
+		}
 	}
 
 	// Validate the user-provided REST API TLS secret before building or
@@ -685,15 +704,32 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	effectiveInstance := validated.effective
 	strimziClusterName := validated.strimziClusterName
 
-	updatedDep, tlsRecheck, result, done, err := r.convergeWorkload(ctx, instance, effectiveInstance, strimziClusterName, origStatus, logger)
-	if done {
-		return result, err
+	var (
+		tlsRecheck          time.Duration
+		servingNeedsRecheck bool
+	)
+	if isOrdinalHTTPS(instance) {
+		deps, ordinalTLSRecheck, ordinalResult, done, err := r.convergeOrdinalWorkload(ctx, instance, effectiveInstance, strimziClusterName, origStatus, logger)
+		if done {
+			return ordinalResult, err
+		}
+		tlsRecheck = ordinalTLSRecheck
+		servingNeedsRecheck, err = r.updateOrdinalStatus(ctx, instance, origStatus, logger, deps)
+		if err != nil {
+			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		}
+	} else {
+		updatedDep, singleTLSRecheck, result, done, err := r.convergeWorkload(ctx, instance, effectiveInstance, strimziClusterName, origStatus, logger)
+		if done {
+			return result, err
+		}
+		tlsRecheck = singleTLSRecheck
+		servingNeedsRecheck, err = r.updateStatus(ctx, instance, origStatus, logger, updatedDep)
+		if err != nil {
+			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
+		}
 	}
-	servingNeedsRecheck, err := r.updateStatus(ctx, instance, origStatus, logger, updatedDep)
-	if err != nil {
-		return r.reconcileFailure(ctx, instance, origStatus, logger, err)
-	}
-	result, done, err = r.convergeSupportingResources(ctx, instance, origStatus, logger)
+	result, done, err := r.convergeSupportingResources(ctx, instance, origStatus, logger)
 	if done {
 		return result, err
 	}
@@ -844,6 +880,19 @@ func (r *StrimziSchemaRegistryReconciler) convergeWorkload(
 	logger logr.Logger,
 ) (*apps.Deployment, time.Duration, ctrl.Result, bool, error) {
 	var err error
+	// Transition cleanup: a CR that left the ordinal HTTPS topology (scaled to
+	// one replica, switched to plain HTTP, or disabled secure HTTP) must drain
+	// and remove stale ordinal workloads before reconciling the single
+	// Deployment.
+	if handled, result, cleanupErr := r.ordinalScaleDown(ctx, instance, 0, logger); handled || cleanupErr != nil {
+		if cleanupErr != nil {
+			res, err := r.reconcileFailure(ctx, instance, origStatus, logger, cleanupErr)
+			return nil, 0, res, true, err
+		}
+		r.setProgressingStatus(ctx, instance, origStatus, logger, "Scaling down stale Schema Registry ordinal replica")
+		r.updateInstanceCountMetric(ctx)
+		return nil, 0, result, true, nil
+	}
 	// Check if the Deployment already exists, if not create a new one
 	found := &apps.Deployment{}
 	err = r.Get(ctx, types.NamespacedName{Name: instance.Name + deploySuffix, Namespace: instance.Namespace}, found)
@@ -975,6 +1024,7 @@ func (r *StrimziSchemaRegistryReconciler) updateStatus(
 	}
 	instance.Status.Replicas = desiredReplicas
 	instance.Status.ReadyReplicas = updatedDep.Status.ReadyReplicas
+	instance.Status.OrdinalReplicas = nil
 	instance.Status.DeploymentStrategy = string(updatedDep.Spec.Strategy.Type)
 	instance.Status.DeploymentPaused = updatedDep.Spec.Paused
 	if updatedDep.Spec.RevisionHistoryLimit != nil {
@@ -1382,8 +1432,9 @@ func (r *StrimziSchemaRegistryReconciler) handleSecretRotation(
 ) (ctrl.Result, error) {
 	// Nothing to rotate before the Deployment exists: createDeployment
 	// bootstraps all dependent secrets and annotations.
+	deploymentNames := workloadDeploymentNames(instance)
 	deployment := &apps.Deployment{}
-	err := r.Get(ctx, types.NamespacedName{Name: instance.Name + deploySuffix, Namespace: instance.Namespace}, deployment)
+	err := r.Get(ctx, types.NamespacedName{Name: deploymentNames[0], Namespace: instance.Namespace}, deployment)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return ctrl.Result{}, nil
@@ -1754,20 +1805,29 @@ func (r *StrimziSchemaRegistryReconciler) saslUserSecretChanged(
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	userSecret *v1.Secret,
 ) (bool, error) {
-	dep := &apps.Deployment{}
-	if err := r.Get(ctx, types.NamespacedName{Name: instance.Name + deploySuffix, Namespace: instance.Namespace}, dep); err != nil {
-		if errors.IsNotFound(err) {
-			return false, nil
+	for _, deploymentName := range workloadDeploymentNames(instance) {
+		dep := &apps.Deployment{}
+		if err := r.Get(ctx, types.NamespacedName{Name: deploymentName, Namespace: instance.Namespace}, dep); err != nil {
+			if errors.IsNotFound(err) {
+				continue
+			}
+			return false, err
 		}
-		return false, err
-	}
-	if dep.Spec.Template.Annotations != nil {
-		if recordedHash := dep.Spec.Template.Annotations[saslUserContentHashKey]; recordedHash != "" {
-			return recordedHash != secretDataHash(userSecret), nil
+		if dep.Spec.Template.Annotations != nil {
+			if recordedHash := dep.Spec.Template.Annotations[saslUserContentHashKey]; recordedHash != "" {
+				if recordedHash != secretDataHash(userSecret) {
+					return true, nil
+				}
+				continue
+			}
+			if dep.Spec.Template.Annotations[saslUserVersionKey] != userSecret.ResourceVersion {
+				return true, nil
+			}
+			continue
 		}
-		return dep.Spec.Template.Annotations[saslUserVersionKey] != userSecret.ResourceVersion, nil
+		return true, nil
 	}
-	return true, nil
+	return false, nil
 }
 
 // rollDeploymentForSASLUserSecret records the current KafkaUser secret version
@@ -1779,24 +1839,28 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSASLUserSecret(
 	logger logr.Logger,
 	userSecret *v1.Secret,
 ) (*apps.Deployment, error) {
-	dep := &apps.Deployment{}
-	if err := r.Get(ctx, types.NamespacedName{Name: instance.Name + deploySuffix, Namespace: instance.Namespace}, dep); err != nil {
-		logger.Error(err, "Failed to get deployment after KafkaUser secret changed")
-		return nil, err
+	var result *apps.Deployment
+	for _, deploymentName := range workloadDeploymentNames(instance) {
+		dep := &apps.Deployment{}
+		if err := r.Get(ctx, types.NamespacedName{Name: deploymentName, Namespace: instance.Namespace}, dep); err != nil {
+			logger.Error(err, "Failed to get deployment after KafkaUser secret changed")
+			return nil, err
+		}
+		if _, err := r.ensureManagedBy(instance, dep, "Deployment", ownershipPolicyRejectUnowned); err != nil {
+			return nil, err
+		}
+		base := dep.DeepCopy()
+		if dep.Spec.Template.Annotations == nil {
+			dep.Spec.Template.Annotations = make(map[string]string)
+		}
+		dep.Spec.Template.Annotations[saslUserVersionKey] = userSecret.ResourceVersion
+		dep.Spec.Template.Annotations[saslUserContentHashKey] = secretDataHash(userSecret)
+		if err := r.Patch(ctx, dep, client.MergeFrom(base)); err != nil {
+			return nil, err
+		}
+		result = dep
 	}
-	if _, err := r.ensureManagedBy(instance, dep, "Deployment", ownershipPolicyRejectUnowned); err != nil {
-		return nil, err
-	}
-	base := dep.DeepCopy()
-	if dep.Spec.Template.Annotations == nil {
-		dep.Spec.Template.Annotations = make(map[string]string)
-	}
-	dep.Spec.Template.Annotations[saslUserVersionKey] = userSecret.ResourceVersion
-	dep.Spec.Template.Annotations[saslUserContentHashKey] = secretDataHash(userSecret)
-	if err := r.Patch(ctx, dep, client.MergeFrom(base)); err != nil {
-		return nil, err
-	}
-	return dep, nil
+	return result, nil
 }
 
 // rollDeploymentForSecretVersion drives a rotation rollout from the
@@ -1865,47 +1929,16 @@ func (r *StrimziSchemaRegistryReconciler) rollDeploymentForSecretData(
 	logger logr.Logger,
 	versionKey, contentHashKey, contentHash, secretVersion, reason string,
 ) (bool, error) {
-	dep := &apps.Deployment{}
-	if err := r.Get(ctx, types.NamespacedName{Name: instance.Name + deploySuffix, Namespace: instance.Namespace}, dep); err != nil {
-		if errors.IsNotFound(err) {
-			return false, nil
+	patchedAny := false
+	for _, deploymentName := range workloadDeploymentNames(instance) {
+		patched, err := r.rollDeploymentNamedForSecretData(ctx, instance, deploymentName, logger,
+			versionKey, contentHashKey, contentHash, secretVersion, reason)
+		if err != nil {
+			return false, err
 		}
-		return false, err
+		patchedAny = patchedAny || patched
 	}
-	if _, err := r.ensureManagedBy(instance, dep, "Deployment", ownershipPolicyRejectUnowned); err != nil {
-		return false, err
-	}
-	currentHash := ""
-	currentVersion := ""
-	if dep.Spec.Template.Annotations != nil {
-		currentHash = dep.Spec.Template.Annotations[contentHashKey]
-		currentVersion = dep.Spec.Template.Annotations[versionKey]
-	}
-	if contentHash != "" && currentHash != "" {
-		if currentHash == contentHash {
-			return false, nil
-		}
-	} else if currentVersion == secretVersion {
-		// Legacy Deployment without a content marker: fall back to the
-		// resourceVersion so the first real rotation stamps the hash, while
-		// a steady-state reconcile stays a no-op.
-		return false, nil
-	}
-	base := dep.DeepCopy()
-	if dep.Spec.Template.Annotations == nil {
-		dep.Spec.Template.Annotations = make(map[string]string)
-	}
-	if contentHash != "" {
-		dep.Spec.Template.Annotations[contentHashKey] = contentHash
-	}
-	dep.Spec.Template.Annotations[versionKey] = secretVersion
-	if err := r.Patch(ctx, dep, client.MergeFrom(base)); err != nil {
-		return false, err
-	}
-	logger.Info("Deployment rolled after "+reason,
-		"Deployment.Name", instance.Name+deploySuffix, "Deployment.Namespace", instance.Namespace,
-		"Annotation", versionKey, "Secret.Version", secretVersion, "ContentHash", contentHash)
-	return true, nil
+	return patchedAny, nil
 }
 
 // kafkaWatchPredicate filters Kafka CR updates down to the inputs the
@@ -2443,7 +2476,16 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 	logger logr.Logger,
 	strimziClusterName string,
 ) (ctrl.Result, time.Duration, error) {
-	if !instance.Spec.SecureHTTP || instance.Spec.TLSSecretName != "" {
+	if !instance.Spec.SecureHTTP {
+		return ctrl.Result{}, 0, nil
+	}
+	if isOrdinalHTTPS(instance) {
+		if instance.Spec.Certificate != nil || instance.Spec.TLSSecretName != "" {
+			return ctrl.Result{}, 0, nil
+		}
+		return r.handleOrdinalTLSCertExpiry(ctx, instance, logger, strimziClusterName)
+	}
+	if instance.Spec.TLSSecretName != "" {
 		return ctrl.Result{}, 0, nil
 	}
 	tlsSecret := &v1.Secret{}
@@ -2709,7 +2751,16 @@ func (r *StrimziSchemaRegistryReconciler) handleUserTLSSecretRotation(
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	logger logr.Logger,
 ) (ctrl.Result, error) {
-	if !instance.Spec.SecureHTTP || instance.Spec.TLSSecretName == "" {
+	if !instance.Spec.SecureHTTP {
+		return ctrl.Result{}, nil
+	}
+	if isOrdinalHTTPS(instance) {
+		if instance.Spec.Certificate == nil {
+			return ctrl.Result{}, nil
+		}
+		return r.handleOrdinalCertificateRotation(ctx, instance, logger)
+	}
+	if instance.Spec.TLSSecretName == "" {
 		return ctrl.Result{}, nil
 	}
 	userSecret := &v1.Secret{}
