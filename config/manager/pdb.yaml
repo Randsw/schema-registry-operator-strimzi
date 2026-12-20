@@ -1,0 +1,15 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: controller-manager
+  labels:
+    control-plane: controller-manager
+    app.kubernetes.io/name: operator-schema
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  # With two operator replicas, a node drain may evict at most one pod at a
+  # time so the leader (or standby) is never both down at once.
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      control-plane: controller-manager

@@ -77,6 +77,18 @@ is rendered as a namespaced `Role`/`RoleBinding` in the release namespace and
 the operator watches only that namespace (see the
 [chart README](helm-chart/ssr-operator/README.md) for details and caveats).
 
+The operator is deployed with **2 replicas** by default (both Helm and
+Kustomize), a `PodDisruptionBudget` (`maxUnavailable: 1`) and soft
+hostname-based spreading/anti-affinity. Replicas coordinate with a
+`coordination.k8s.io/Lease` leader lock (`94c1580d.randsw.code`); the standby
+serves `/healthz`, `/readyz` and metrics while only the leader reconciles.
+Lease timings use the controller-runtime defaults (`LeaseDuration=15s`,
+`RenewDeadline=10s`, `RetryPeriod=2s`), so a crashed leader is replaced within
+about 15 seconds; voluntary shutdown releases the lease immediately. In
+cluster-scoped mode each replica caches all Secrets cluster-wide, so very
+large clusters should raise the operator memory limit or enable
+`rbac.namespaceScoped=true`.
+
 ## 4. Deploy a Schema Registry
 
 ***

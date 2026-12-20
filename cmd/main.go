@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
@@ -204,17 +205,19 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "94c1580d.randsw.code",
-		// LeaderElectionReleaseOnCancel defines if the leader should step down voluntarily
-		// when the Manager ends. This requires the binary to immediately end when the
-		// Manager is stopped, otherwise, this setting is unsafe. Setting this significantly
-		// speeds up voluntary leader transitions as the new leader don't have to wait
-		// LeaseDuration time first.
-		//
-		// In the default scaffold provided, the program ends immediately after
-		// the manager stops, so would be fine to enable this option. However,
-		// if you are doing or is intended to do any operation such as perform cleanups
-		// after the manager stops then its usage might be unsafe.
-		// LeaderElectionReleaseOnCancel: true,
+		// Pin the lock contract explicitly: controller-runtime has defaulted
+		// to Leases since v0.12, but spelling it out prevents a future
+		// dependency bump from silently falling back to a different lock.
+		LeaderElectionResourceLock: resourcelock.LeasesResourceLock,
+		// Voluntary shutdown (SIGTERM on a rolling update) releases the lease
+		// immediately instead of waiting for LeaseDuration. This is safe
+		// because main exits immediately after mgr.Start returns; there is no
+		// post-stop cleanup that could overlap with a new leader.
+		LeaderElectionReleaseOnCancel: true,
+		// Lease timings stay at the controller-runtime defaults:
+		// LeaseDuration 15s, RenewDeadline 10s, RetryPeriod 2s. A crashed
+		// leader's lease therefore expires and a standby takes over within
+		// ~15s (plus the new leader's reconcile latency).
 	})
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
