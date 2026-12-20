@@ -68,9 +68,9 @@ func newTestKafkaCR(name, namespace string) *kafka.Kafka {
 }
 
 // TestHTTPSMultiReplicaValidationError is a table-driven test for the
-// unsupported-combination guard: multi-replica HTTPS is rejected until a
-// secure per-pod identity/trust model exists, while single-replica
-// HTTPS and multi-replica plaintext stay valid.
+// secure-HTTP replica guard: multi-replica HTTPS with operator-managed
+// per-ordinal certificates is valid up to 16 replicas, while the shared
+// user-provided TLS secret and counts above 16 stay rejected.
 func TestHTTPSMultiReplicaValidationError(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -79,11 +79,13 @@ func TestHTTPSMultiReplicaValidationError(t *testing.T) {
 		tlsName  string
 		wantErr  bool
 	}{
-		{name: "replicas=2 securehttp no user tls secret is rejected", replicas: ptr.To(int32(2)), secure: true, wantErr: true},
-		{name: "replicas=3 securehttp no user tls secret is rejected", replicas: ptr.To(int32(3)), secure: true, wantErr: true},
+		{name: "replicas=2 securehttp with managed per-replica certs is valid", replicas: ptr.To(int32(2)), secure: true},
+		{name: "replicas=3 securehttp with managed per-replica certs is valid", replicas: ptr.To(int32(3)), secure: true},
 		{name: "replicas=1 securehttp is valid", replicas: ptr.To(int32(1)), secure: true},
 		{name: "unset replicas (default 1) securehttp is valid", secure: true},
-		{name: "replicas=2 securehttp with a user tls secret is rejected too", replicas: ptr.To(int32(2)), secure: true, tlsName: "user-tls", wantErr: true},
+		{name: "replicas=16 securehttp is valid", replicas: ptr.To(int32(16)), secure: true},
+		{name: "replicas=17 securehttp exceeds the cap", replicas: ptr.To(int32(17)), secure: true, wantErr: true},
+		{name: "replicas=2 securehttp with a shared user tls secret is rejected", replicas: ptr.To(int32(2)), secure: true, tlsName: "user-tls", wantErr: true},
 		{name: "replicas=2 plain http is valid", replicas: ptr.To(int32(2))},
 	}
 
@@ -3046,16 +3048,14 @@ func TestReconcileSkipsNodePortWithClusterIP(t *testing.T) {
 	}
 }
 
-// TestReconcileSkipsMultiReplicaHTTPSWithoutUserTLSSecret covers the
-// controller-side validation: multiple replicas with securehttp and no
-// user-provided TLS secret cannot work (the operator-generated certificate
-// covers DNS names only, so inter-instance HTTPS forwarding fails TLS
-// verification). Reconciliation is skipped with InvalidSpec before any
-// Deployment is created. The CRD CEL validation rules reject the combination
-// at admission time (see crdvalidation_test.go); this fake-client test keeps
-// the controller-side defense-in-depth covered, mirroring
-// TestReconcileSkipsNodePortWithClusterIP.
-func TestReconcileSkipsMultiReplicaHTTPSWithoutUserTLSSecret(t *testing.T) {
+// TestReconcileSkipsMultiReplicaHTTPSWithSharedUserTLSSecret covers the
+// controller-side validation: a single shared spec.tlssecretname cannot give
+// each ordinal replica a distinct key pair, so multi-replica secure HTTP with
+// tlssecretname is rejected terminally with InvalidSpec before any Deployment
+// is created. The CRD CEL validation rule rejects the same combination at
+// admission time; this fake-client test keeps the controller-side
+// defense-in-depth covered.
+func TestReconcileSkipsMultiReplicaHTTPSWithSharedUserTLSSecret(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = strimziregistryoperatorv1beta1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
@@ -3068,7 +3068,7 @@ func TestReconcileSkipsMultiReplicaHTTPSWithoutUserTLSSecret(t *testing.T) {
 	inst.Spec.Listener = "tls"
 	inst.Labels = map[string]string{strimziClusterLabel: "kafka-cluster"}
 	inst.Spec.SecureHTTP = true
-	inst.Spec.TLSSecretName = ""
+	inst.Spec.TLSSecretName = "shared-user-tls"
 	inst.Spec.Replicas = ptr.To(int32(2))
 
 	recorder := eventsfake.NewFakeRecorder(16)
@@ -3099,8 +3099,8 @@ func TestReconcileSkipsMultiReplicaHTTPSWithoutUserTLSSecret(t *testing.T) {
 			break
 		}
 	}
-	if ready == nil || ready.Reason != "ReplicasRequireUserTLSSecret" {
-		t.Errorf("expected a Ready condition with reason ReplicasRequireUserTLSSecret, got %+v", ready)
+	if ready == nil || ready.Reason != "ReplicasRequirePerReplicaTLS" {
+		t.Errorf("expected a Ready condition with reason ReplicasRequirePerReplicaTLS, got %+v", ready)
 	}
 
 	// Reconciliation is skipped: no Deployment may exist.
