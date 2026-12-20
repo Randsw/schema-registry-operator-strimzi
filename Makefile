@@ -53,6 +53,10 @@ OPERATOR_SDK_VERSION ?= v1.42.3
 IMG ?= controller:latest
 # ENVTEST_K8S_VERSION refers to the version of kubebuilder assets to be downloaded by envtest binary.
 ENVTEST_K8S_VERSION = 1.37.0
+# ENVTEST_FLOOR_K8S_VERSION is the oldest Kubernetes API server in the
+# supported 1.32-1.37 window. The test-k8s-floor target runs the envtest
+# suite against this floor as a compatibility lane separate from the default.
+ENVTEST_FLOOR_K8S_VERSION ?= 1.32.0
 
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
 ifeq (,$(shell go env GOBIN))
@@ -163,6 +167,14 @@ test: manifests generate fmt vet envtest ## Run tests and enforce the filtered c
 	./hack/coverage-gate.sh --package internal/controller cover.out $(CONTROLLER_COVERAGE_THRESHOLD)
 	./hack/coverage-gate.sh --package certProcessor cover.out $(CERTPROCESSOR_COVERAGE_THRESHOLD)
 	./hack/function-coverage-gate.sh Reconcile cover.out $(RECONCILE_FUNCTION_COVERAGE_THRESHOLD)
+
+# Run the envtest/unit suite against the minimum supported Kubernetes version
+# (the 1.32 floor) so controller-runtime/client-go compatibility across the
+# 1.32-1.37 support window is exercised in CI independently of the default
+# 1.37 envtest binaries.
+.PHONY: test-k8s-floor
+test-k8s-floor: envtest ## Run the non-e2e suite against the minimum supported Kubernetes envtest (1.32.x).
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_FLOOR_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e)
 
 # Fail when generated manifests/code differ from a clean checkout. CI runs
 # this before testing so a stale CRD/deepcopy copy can never pass silently.

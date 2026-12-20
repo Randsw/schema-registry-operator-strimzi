@@ -51,6 +51,10 @@ The operator deploys the Confluent Schema Registry image you specify in `spec.te
 
 > **Caveat for CP 8.x:** Schema Registry 8.x requires Kafka broker protocol compatibility (Kafka 3.x+). Recent Strimzi versions are fine; if your Strimzi Kafka cluster runs an older broker, upgrade it (or stay on a 7.6.x Schema Registry image) before moving the Schema Registry to 8.x.
 
+The operator targets Kubernetes 1.32–1.37 (with Strimzi 1.4.0). CI runs the
+envtest suite against the default 1.37 binaries and a dedicated `Envtest 1.32
+floor` lane (`make test-k8s-floor`) to keep the 1.32 support floor verified.
+
 ## 3. Deploy operator
 
 ***

@@ -608,3 +608,47 @@ func TestCoverageGatePackageFilter(t *testing.T) {
 		t.Errorf("expected an empty package filter match to fail:\n%s", out)
 	}
 }
+
+// TestWorkflowRunsEnvtestFloorLane guards the Kubernetes support-floor
+// compatibility lane: the workflow must run make test-k8s-floor in a job gated
+// on Lint, and the Makefile target must resolve the 1.32 floor envtest assets
+// separately from the default 1.37 test lane.
+func TestWorkflowRunsEnvtestFloorLane(t *testing.T) {
+	wf := loadWorkflow(t, "test-release.yaml")
+	job, ok := wf.Jobs["EnvtestFloor"]
+	if !ok {
+		t.Fatal("EnvtestFloor job missing from test-release.yaml")
+	}
+	needsLint := false
+	for _, n := range job.Needs {
+		if n == "Lint" {
+			needsLint = true
+		}
+	}
+	if !needsLint {
+		t.Error("EnvtestFloor job must need Lint")
+	}
+
+	workflowData, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "test-release.yaml"))
+	if err != nil {
+		t.Fatalf("failed to read test-release.yaml: %v", err)
+	}
+	if !strings.Contains(string(workflowData), "make test-k8s-floor") {
+		t.Error("test-release.yaml must invoke make test-k8s-floor for the support-floor lane")
+	}
+
+	makefileData, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
+	if err != nil {
+		t.Fatalf("failed to read Makefile: %v", err)
+	}
+	makefile := string(makefileData)
+	for _, want := range []string{
+		"ENVTEST_FLOOR_K8S_VERSION ?= 1.32.",
+		"test-k8s-floor: envtest",
+		"$(ENVTEST) use $(ENVTEST_FLOOR_K8S_VERSION)",
+	} {
+		if !strings.Contains(makefile, want) {
+			t.Errorf("Makefile is missing the support-floor lane contract %q", want)
+		}
+	}
+}
