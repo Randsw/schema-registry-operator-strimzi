@@ -42,6 +42,11 @@ func TestReconcileCreatesOrdinalHTTPSResources(t *testing.T) {
 		if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 1 {
 			t.Errorf("ordinal Deployment %s replicas = %v, want 1", name, dep.Spec.Replicas)
 		}
+		if dep.Spec.Strategy.Type != apps.RollingUpdateDeploymentStrategyType || dep.Spec.Strategy.RollingUpdate == nil ||
+			dep.Spec.Strategy.RollingUpdate.MaxSurge == nil || dep.Spec.Strategy.RollingUpdate.MaxSurge.IntVal != 0 ||
+			dep.Spec.Strategy.RollingUpdate.MaxUnavailable == nil || dep.Spec.Strategy.RollingUpdate.MaxUnavailable.IntVal != 1 {
+			t.Errorf("ordinal Deployment %s strategy = %+v, want RollingUpdate maxSurge=0 maxUnavailable=1", name, dep.Spec.Strategy)
+		}
 		if dep.Spec.Selector.MatchLabels[replicaIndexLabel] != string(rune('0'+i)) {
 			t.Errorf("ordinal Deployment %s selector missing replica-index %d: %v", name, i, dep.Spec.Selector.MatchLabels)
 		}

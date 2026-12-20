@@ -526,8 +526,22 @@ func (r *StrimziSchemaRegistryReconciler) buildDeploymentSpecWithOrdinal(
 	podSpec.Annotations[keyPrefix+"/specHash"] = specHash
 
 	replicas := effectiveReplicas(instance)
+	var strategy apps.DeploymentStrategy
 	if ordinal != nil {
 		replicas = 1
+		// A single-replica ordinal must not overlap old and new pods under the
+		// same headless-Service identity: Schema Registry uses host.name as
+		// its group identity, and two concurrent pods with the same ordinal
+		// DNS name cause a leader-election rebalance storm and a stuck
+		// rollout. Scale the old pod down before creating the replacement;
+		// other ordinals keep serving through the shared Service.
+		strategy = apps.DeploymentStrategy{
+			Type: apps.RollingUpdateDeploymentStrategyType,
+			RollingUpdate: &apps.RollingUpdateDeployment{
+				MaxSurge:       ptr.To(intstr.FromInt32(0)),
+				MaxUnavailable: ptr.To(intstr.FromInt32(1)),
+			},
+		}
 	}
 	dep := &apps.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -543,6 +557,7 @@ func (r *StrimziSchemaRegistryReconciler) buildDeploymentSpecWithOrdinal(
 			// unset value defaults to 1, matching the Deployment API default
 			// so CRs created before the field existed behave unchanged.
 			Replicas: ptr.To(replicas),
+			Strategy: strategy,
 			Selector: &metav1.LabelSelector{
 				MatchLabels: selectorLabels,
 			},
