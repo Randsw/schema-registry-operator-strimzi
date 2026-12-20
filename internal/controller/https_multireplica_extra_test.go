@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -413,4 +414,75 @@ func (f *failingSchemaRegistryClient) GetConfig(context.Context, string, *tls.Co
 }
 func (f *failingSchemaRegistryClient) PutConfig(context.Context, string, string, *tls.Config) error {
 	return fmt.Errorf("serving failure")
+}
+
+func TestOrdinalEnsureTLSMaterialCertManagerErrorBranches(t *testing.T) {
+	f := newOrdinalTestFixture(t, 2)
+	ctx := context.Background()
+	f.inst.Spec.Certificate = &strimziregistryoperatorv1beta1.CertificateConfig{
+		IssuerRef: strimziregistryoperatorv1beta1.CertificateIssuerRef{Name: "issuer", Kind: "Issuer"},
+	}
+	_, _, _, _, err := f.r.ensureOrdinalTLSMaterial(ctx, f.inst, f.cluster, 0, logr.Logger{})
+	if err == nil || !isDependencyNotReady(err) {
+		t.Fatalf("expected a dependency-not-ready error for a missing cert-manager secret, got %v", err)
+	}
+	certName := certManagerTLSSecretNameForOrdinal(f.inst, 0)
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: certName, Namespace: f.inst.Namespace},
+		Type:       corev1.SecretTypeTLS,
+		Data:       map[string][]byte{"tls.crt": []byte("not-a-cert")},
+	}
+	if err := f.client.Create(ctx, secret); err != nil {
+		t.Fatalf("failed to create partial cert-manager secret: %v", err)
+	}
+	_, _, _, _, err = f.r.ensureOrdinalTLSMaterial(ctx, f.inst, f.cluster, 0, logr.Logger{})
+	if err == nil || !strings.Contains(err.Error(), "missing required key") {
+		t.Fatalf("expected missing-key validation error, got %v", err)
+	}
+	secret.Data["tls.key"] = []byte("not-a-key")
+	if err := f.client.Update(ctx, secret); err != nil {
+		t.Fatalf("failed to update invalid TLS secret: %v", err)
+	}
+	_, _, _, _, err = f.r.ensureOrdinalTLSMaterial(ctx, f.inst, f.cluster, 0, logr.Logger{})
+	if err == nil {
+		t.Fatal("expected an invalid PEM validation error")
+	}
+	if msg := validateOrdinalPEMTLSSecret(f.inst, 0, nil); !strings.Contains(msg, "not found") {
+		t.Errorf("validateOrdinalPEMTLSSecret(nil) = %q", msg)
+	}
+	nonPEM := &corev1.Secret{Data: map[string][]byte{"other": []byte("x")}}
+	if msg := validateOrdinalPEMTLSSecret(f.inst, 0, nonPEM); !strings.Contains(msg, "does not contain PEM") {
+		t.Errorf("validateOrdinalPEMTLSSecret(non-PEM) = %q", msg)
+	}
+	badPEM := &corev1.Secret{Data: map[string][]byte{"tls.crt": []byte("not-a-cert"), "tls.key": []byte("not-a-key")}}
+	if msg := validateOrdinalPEMTLSSecret(f.inst, 0, badPEM); msg == "" {
+		t.Error("expected invalid PEM material to be rejected")
+	}
+}
+
+func TestOrdinalScaleDownIgnoresForeignDeployment(t *testing.T) {
+	f := newOrdinalTestFixture(t, 2)
+	ctx := context.Background()
+	foreign := &apps.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      ordinalResourceName(f.inst, 5),
+			Namespace: f.inst.Namespace,
+			Labels:    map[string]string{"app": f.inst.Name},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: strimziregistryoperatorv1beta1.GroupVersion.String(),
+				Kind:       "StrimziSchemaRegistry",
+				Name:       "other",
+				UID:        "other-uid",
+				Controller: ptr.To(true),
+			}},
+		},
+		Spec: apps.DeploymentSpec{Replicas: ptr.To(int32(1))},
+	}
+	if err := f.client.Create(ctx, foreign); err != nil {
+		t.Fatalf("failed to seed foreign Deployment: %v", err)
+	}
+	handled, _, err := f.r.ordinalScaleDown(ctx, f.inst, 2, logr.Logger{})
+	if err != nil || handled {
+		t.Fatalf("expected foreign Deployment to be ignored: handled=%v err=%v", handled, err)
+	}
 }
