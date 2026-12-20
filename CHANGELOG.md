@@ -1,3 +1,9 @@
+## [1.26.0](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.25.2...1.26.0) (2026-12-20)
+
+### 🚀 Features
+
+* implement per-ordinal multi-replica HTTPS ([#393](https://github.com/Randsw/schema-registry-operator-strimzi/issues/393)) ([d1661c9](https://github.com/Randsw/schema-registry-operator-strimzi/commit/d1661c93acfefa4674906681790bc52ce2a811b0))
+
 ## [1.25.2](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.25.1...1.25.2) (2026-12-20)
 
 ### 🛠 Fixes
