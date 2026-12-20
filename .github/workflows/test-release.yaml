@@ -122,6 +122,23 @@ jobs:
           fetch-depth: 1
       - name: Run stress tests
         run: make test-stress
+    EnvtestFloor:
+      name: Envtest 1.32 floor
+      # Compatibility lane at the oldest supported Kubernetes API server
+      # (1.32) while the default Test job runs the 1.37 envtest binaries.
+      needs: Lint
+      runs-on: ubuntu-latest
+      steps:
+      - name: set up go ${{env.GO_VERSION}}
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{env.GO_VERSION}}
+      - name: Check out code into the Go module directory
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - name: Run envtest suite at the Kubernetes support floor
+        run: make test-k8s-floor
     Lint:
       # A semantic-release commit ("chore(release): x.y.z") pushed to main or
       # develop must not re-run this workflow: the tag it creates triggers the
