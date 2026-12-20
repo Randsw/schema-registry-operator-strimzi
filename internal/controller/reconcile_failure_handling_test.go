@@ -24,7 +24,7 @@ import (
 
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
 	"github.com/randsw/schema-registry-operator-strimzi/internal/testutil"
-	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
+	kafka "github.com/strimzi/go/pkg/apis/kafka.strimzi.io/v1"
 	apps "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -53,7 +53,7 @@ func newSASLPlaintextFixture() (*strimziregistryoperatorv1beta1.StrimziSchemaReg
 				Type:           kafka.INTERNAL_KAFKALISTENERTYPE,
 				Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.SCRAM_SHA_512_KAFKALISTENERAUTHENTICATIONTYPE},
 			}},
-			Version: "4.1.0",
+			Version: testKafkaVersion,
 		}},
 		Status: &kafka.KafkaStatus{Listeners: []kafka.ListenerStatus{{
 			Name:             "plain",
@@ -150,7 +150,7 @@ func TestReconcileAuthTypeMismatchIsInvalidSpec(t *testing.T) {
 			Type:           kafka.INTERNAL_KAFKALISTENERTYPE,
 			Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE},
 		}},
-		Version: "4.1.0",
+		Version: testKafkaVersion,
 	}}
 	user := &kafka.KafkaUser{
 		ObjectMeta: metav1.ObjectMeta{
@@ -220,7 +220,7 @@ func TestReconcileInvalidSpecStillRotatesCredentials(t *testing.T) {
 			Type:           kafka.INTERNAL_KAFKALISTENERTYPE,
 			Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE},
 		}},
-		Version: "4.1.0",
+		Version: testKafkaVersion,
 	}}
 	kafkaUser := &kafka.KafkaUser{
 		ObjectMeta: metav1.ObjectMeta{

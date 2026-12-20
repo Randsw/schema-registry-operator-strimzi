@@ -39,7 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
-	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
+	kafka "github.com/strimzi/go/pkg/apis/kafka.strimzi.io/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	// +kubebuilder:scaffold:imports
 )
@@ -53,10 +53,14 @@ var testEnv *envtest.Environment
 var ctx context.Context
 var cancel context.CancelFunc
 
-const kafkaCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.3.1/install/cluster-operator/040-Crd-kafka.yaml"
-const kafkaUserCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.3.1/install/cluster-operator/044-Crd-kafkauser.yaml"
-const kafkaTopicCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.3.1/install/cluster-operator/043-Crd-kafkatopic.yaml"
-const kafkaNodePoolCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.3.1/install/cluster-operator/045-Crd-kafkanodepool.yaml"
+const kafkaCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.4.0/install/cluster-operator/040-Crd-kafka.yaml"
+const kafkaUserCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.4.0/install/cluster-operator/044-Crd-kafkauser.yaml"
+const kafkaTopicCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.4.0/install/cluster-operator/043-Crd-kafkatopic.yaml"
+const kafkaNodePoolCRDUrl string = "https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/1.4.0/install/cluster-operator/045-Crd-kafkanodepool.yaml"
+
+// testKafkaVersion is the Kafka version used by envtest fixtures. It must be
+// a version served by the pinned Strimzi 1.4.0 CRDs (Kafka 4.1.0 is not).
+const testKafkaVersion = "4.3.2"
 
 // DownloadCRD downloads a CRD from a URL and converts it to *apiextensionsv1.CustomResourceDefinition
 func DownloadCRD(ctx context.Context, url string) (*apiextensionsv1.CustomResourceDefinition, error) {

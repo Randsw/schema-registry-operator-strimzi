@@ -25,7 +25,7 @@ import (
 	// kafka "github.com/RedHatInsights/strimzi-client-go/apis/kafka.strimzi.io/v1beta2"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
+	kafka "github.com/strimzi/go/pkg/apis/kafka.strimzi.io/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
@@ -98,7 +98,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 							{Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE, Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE}},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -309,7 +309,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 							Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE,
 							Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE},
 						}},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -394,7 +394,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 							Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE,
 							Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE},
 						}},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -559,7 +559,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 							{Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE, Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE}},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -712,7 +712,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 							{Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE, Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE}},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -871,7 +871,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 							{Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE, Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE}},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -1025,7 +1025,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 							{Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE, Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE}},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -1179,7 +1179,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 							{Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE, Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE}},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -1338,7 +1338,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 							{Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE, Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE}},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -1509,7 +1509,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 							{Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE, Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.TLS_KAFKALISTENERAUTHENTICATIONTYPE}},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -1663,7 +1663,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 							{Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE,
 								Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.SCRAM_SHA_512_KAFKALISTENERAUTHENTICATIONTYPE}},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -1793,7 +1793,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE,
 								Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.SCRAM_SHA_512_KAFKALISTENERAUTHENTICATIONTYPE}},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -1913,7 +1913,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 						Listeners: []kafka.GenericKafkaListener{
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -2017,7 +2017,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 							{Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE,
 								Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.SCRAM_SHA_512_KAFKALISTENERAUTHENTICATIONTYPE}},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -2108,7 +2108,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 						Listeners: []kafka.GenericKafkaListener{
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -2234,7 +2234,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 						Listeners: []kafka.GenericKafkaListener{
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -2351,7 +2351,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 						Listeners: []kafka.GenericKafkaListener{
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -2478,7 +2478,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 						Listeners: []kafka.GenericKafkaListener{
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -2575,7 +2575,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 						Listeners: []kafka.GenericKafkaListener{
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -2661,7 +2661,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 						Listeners: []kafka.GenericKafkaListener{
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -2790,7 +2790,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 						Listeners: []kafka.GenericKafkaListener{
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -2897,7 +2897,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 						Listeners: []kafka.GenericKafkaListener{
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -3162,7 +3162,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 								},
 							},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -3300,7 +3300,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 								},
 							},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -3628,7 +3628,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 						Listeners: []kafka.GenericKafkaListener{
 							{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
@@ -3803,7 +3803,7 @@ var _ = Describe("StrimziSchemaRegistry Controller", func() {
 							{Name: "tls", Port: 9093, Tls: true, Type: kafka.INTERNAL_KAFKALISTENERTYPE,
 								Authentication: &kafka.KafkaListenerAuthentication{Type: kafka.SCRAM_SHA_512_KAFKALISTENERAUTHENTICATIONTYPE}},
 						},
-						Version: "4.1.0",
+						Version: testKafkaVersion,
 					},
 				},
 			}
