@@ -34,6 +34,23 @@ func TestOrdinalHeadlessServiceReconcileDriftAndForeignOwnership(t *testing.T) {
 		t.Fatalf("steady headless Service reconcile: changed=%v err=%v", changed, err)
 	}
 
+	// API-server-defaulted fields on the live Service must not look like
+	// drift: only operator-managed fields participate in the comparison.
+	svcDefaulted := &corev1.Service{}
+	if err := f.client.Get(ctx, types.NamespacedName{Name: ordinalResourceName(f.inst, 0), Namespace: f.inst.Namespace}, svcDefaulted); err != nil {
+		t.Fatalf("failed to get headless Service: %v", err)
+	}
+	svcDefaulted.Spec.SessionAffinity = corev1.ServiceAffinityNone
+	svcDefaulted.Spec.InternalTrafficPolicy = ptr.To(corev1.ServiceInternalTrafficPolicyCluster)
+	svcDefaulted.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
+	if err := f.client.Update(ctx, svcDefaulted); err != nil {
+		t.Fatalf("failed to store API-defaulted Service fields: %v", err)
+	}
+	changed, err = f.r.reconcileOrdinalHeadlessService(ctx, f.inst, 0, logger)
+	if err != nil || changed {
+		t.Fatalf("API-defaulted headless Service was treated as drifted: changed=%v err=%v", changed, err)
+	}
+
 	// Drift in selector/labels is converged in place.
 	svc := &corev1.Service{}
 	key := types.NamespacedName{Name: ordinalResourceName(f.inst, 0), Namespace: f.inst.Namespace}

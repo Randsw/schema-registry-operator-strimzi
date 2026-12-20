@@ -191,9 +191,17 @@ func (r *StrimziSchemaRegistryReconciler) reconcileOrdinalHeadlessService(
 	if _, err := r.ensureManagedBy(instance, existing, "Service", ownershipPolicyRejectUnowned); err != nil {
 		return false, err
 	}
-	if existing.Spec.ClusterIP != desired.Spec.ClusterIP ||
-		!equality.Semantic.DeepEqual(existing.Spec, desired.Spec) ||
-		!equality.Semantic.DeepEqual(existing.Labels, desired.Labels) {
+	// Compare only the fields the operator manages. The API server defaults
+	// SessionAffinity, IPFamilies, InternalTrafficPolicy and similar fields on
+	// the live Service, so a whole-Spec DeepEqual would report phantom drift on
+	// every reconcile and keep the ordinal reconcile early-returning forever.
+	drifted := existing.Spec.Type != desired.Spec.Type ||
+		existing.Spec.ClusterIP != desired.Spec.ClusterIP ||
+		existing.Spec.PublishNotReadyAddresses != desired.Spec.PublishNotReadyAddresses ||
+		!equality.Semantic.DeepEqual(existing.Spec.Selector, desired.Spec.Selector) ||
+		!equality.Semantic.DeepEqual(existing.Spec.Ports, desired.Spec.Ports) ||
+		!equality.Semantic.DeepEqual(existing.Labels, desired.Labels)
+	if drifted {
 		base := existing.DeepCopy()
 		// ClusterIP is immutable: None cannot be changed in place. A drifted
 		// non-headless Service with this name is recreated.
@@ -206,7 +214,10 @@ func (r *StrimziSchemaRegistryReconciler) reconcileOrdinalHeadlessService(
 			}
 			return true, nil
 		}
-		existing.Spec = desired.Spec
+		existing.Spec.Type = desired.Spec.Type
+		existing.Spec.PublishNotReadyAddresses = desired.Spec.PublishNotReadyAddresses
+		existing.Spec.Selector = desired.Spec.Selector
+		existing.Spec.Ports = desired.Spec.Ports
 		existing.Labels = desired.Labels
 		if err := r.Patch(ctx, existing, client.MergeFrom(base)); err != nil {
 			return false, err
