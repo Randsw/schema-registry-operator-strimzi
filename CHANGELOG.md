@@ -1,3 +1,9 @@
+## [1.25.2](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.25.1...1.25.2) (2026-12-20)
+
+### 🛠 Fixes
+
+* add operator HA defaults and explicit lease lock ([#392](https://github.com/Randsw/schema-registry-operator-strimzi/issues/392)) ([b238fd9](https://github.com/Randsw/schema-registry-operator-strimzi/commit/b238fd9e46f21c9926f533fd6bfb18869dd51d57))
+
 ## [1.25.1](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.25.0...1.25.1) (2026-12-20)
 
 ### 🛠 Fixes
