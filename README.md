@@ -714,21 +714,44 @@ spec:
   the next spec change (the CR is the source of truth). While `replicas` is
   unset, manual scaling is preserved (see [Behavior changes](#behavior-changes)).
 
-:warning: **Multi-replica HTTPS is temporarily rejected.** Multi-replica with
-`securehttp: false` remains supported. With `securehttp: true`, replicas
-currently advertise ephemeral pod IPs while forwarding requests over HTTPS;
-a secure, self-contained peer identity and trust model (stable per-pod
-identities and correctly provisioned certificates/truststores) is not
-implemented yet. Combining `spec.replicas > 1` with `securehttp: true` is
-therefore rejected by admission (and re-checked by the operator with
-`Ready=False`, reason `ReplicasRequireUserTLSSecret`, `status.status:
-InvalidSpec`, plus a Warning event): no Deployment is created. Set
-`replicas` to 1 or `securehttp` to `false` until a later release reintroduces
-HTTPS HA with forced-follower and failover coverage. The previous manual
-truststore/endpoint-identification workaround is no longer accepted. The
-proposed per-pod identity design (one single-replica Deployment, headless
-Service and certificate per ordinal) is documented in
-[docs/audit-remediation/https-multi-replica-design.md](docs/audit-remediation/https-multi-replica-design.md).
+**Multi-replica HTTPS.** With `securehttp: true` and `replicas: N` (maximum
+`16` in this mode), the operator renders the per-ordinal topology instead of
+one shared Deployment:
+
+- one single-replica Deployment named `<name>-0` … `<name>-<N-1>`, each with
+  its own immutable selector and a `strimziregistryoperator.randsw.code/replica-index`
+  label;
+- one headless Service `<name>-<i>` (`clusterIP: None`) per ordinal, with the
+  pod's `SCHEMA_REGISTRY_HOST_NAME` set to the stable
+  `<name>-<i>.<namespace>.svc` identity;
+- one REST API TLS Secret per ordinal. Operator-managed certificates are
+  `<name>-tls-<i>` with distinct key pairs signed by the Strimzi cluster CA;
+  with `spec.certificate` the operator renders one cert-manager
+  `Certificate`/derived JKS pair per ordinal. Every per-ordinal certificate
+  carries both its ordinal SANs and the shared client-Service SANs
+  (`<name>`, `<name>.<namespace>`, `.svc` and `.svc.cluster.local`).
+
+The existing `<name>` ClusterIP Service keeps selecting `app: <name>` and
+load-balances clients across all ordinals unchanged; the PodDisruptionBudget
+and NetworkPolicy cover all ordinals through the same label. Peers trust each
+other and `clientauth` clients trust the cluster CA through the managed
+cluster-CA truststore, so follower-to-leader forwarding verifies peer
+certificates (no skip-verify). Renewing or deleting one ordinal's TLS Secret
+rolls only that ordinal Deployment. Scaling up creates the new ordinal
+resources; scaling down scales the highest ordinal Deployment to zero, waits
+for termination, then removes its headless Service and owned Secrets.
+Per-ordinal readiness is reported in `status.ordinalReplicas` and the `Ready`
+condition message.
+
+A single shared `spec.tlssecretname` cannot give each replica a distinct key
+pair, so combining `spec.replicas > 1` with `securehttp: true` and
+`tlssecretname` is rejected at admission and by the operator
+(`Ready=False`, reason `ReplicasRequirePerReplicaTLS`, `status.status:
+InvalidSpec`); counts above `16` report `ReplicasLimitExceeded`. Single-replica
+HTTPS and plain-HTTP multi-replica CRs keep the single-Deployment shape (with
+`host.name` from `status.podIP`). See
+[docs/audit-remediation/https-multi-replica-design.md](docs/audit-remediation/https-multi-replica-design.md)
+for the design rationale.
 
 ### Multiple CRs sharing one Kafka cluster
 

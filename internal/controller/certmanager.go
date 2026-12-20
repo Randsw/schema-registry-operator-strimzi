@@ -75,16 +75,31 @@ func certManagerCertificateName(instance *strimziregistryoperatorv1beta1.Strimzi
 
 // desiredCertificate renders the cert-manager Certificate for this CR.
 func desiredCertificate(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) (*unstructured.Unstructured, error) {
+	return desiredCertificateWithOrdinal(instance, nil)
+}
+
+// desiredCertificateForOrdinal renders the cert-manager Certificate for one
+// ordinal replica in the multi-replica HTTPS topology. Its dnsNames carry the
+// per-ordinal headless-Service SANs plus the shared client-Service SANs and
+// any user-supplied extra DNS names.
+func desiredCertificateForOrdinal(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry, ordinal int) (*unstructured.Unstructured, error) {
+	return desiredCertificateWithOrdinal(instance, &ordinal)
+}
+
+func desiredCertificateWithOrdinal(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry, ordinal *int) (*unstructured.Unstructured, error) {
 	cfg := instance.Spec.Certificate
 	if cfg == nil {
 		return nil, fmt.Errorf("spec.certificate is not set")
 	}
 
-	dnsNames := []string{
-		instance.Name,
-		instance.Name + "." + instance.Namespace,
-		instance.Name + "." + instance.Namespace + ".svc",
-		instance.Name + "." + instance.Namespace + ".svc.cluster.local",
+	dnsNames := sharedServiceDNSNames(instance)
+	certificateName := certManagerCertificateName(instance)
+	secretName := certManagerTLSSecretName(instance)
+	if ordinal != nil {
+		ordinalNames := ordinalReplicaDNSNames(instance, *ordinal)
+		dnsNames = append(ordinalNames, dnsNames...)
+		certificateName = certManagerCertificateNameForOrdinal(instance, *ordinal)
+		secretName = certManagerTLSSecretNameForOrdinal(instance, *ordinal)
 	}
 	seen := make(map[string]struct{}, len(dnsNames)+len(cfg.DNSNames))
 	for _, name := range dnsNames {
@@ -114,7 +129,7 @@ func desiredCertificate(instance *strimziregistryoperatorv1beta1.StrimziSchemaRe
 		"kind": kind,
 	}
 	spec := map[string]interface{}{
-		"secretName": certManagerTLSSecretName(instance),
+		"secretName": secretName,
 		"issuerRef":  issuerRef,
 		"dnsNames":   dnsValues,
 	}
@@ -127,7 +142,7 @@ func desiredCertificate(instance *strimziregistryoperatorv1beta1.StrimziSchemaRe
 
 	cert := &unstructured.Unstructured{}
 	cert.SetGroupVersionKind(certManagerCertificateGVK)
-	cert.SetName(certManagerCertificateName(instance))
+	cert.SetName(certificateName)
 	cert.SetNamespace(instance.Namespace)
 	cert.Object["spec"] = spec
 	return cert, nil
@@ -145,11 +160,48 @@ func (r *StrimziSchemaRegistryReconciler) reconcileCertificate(
 	if err != nil {
 		return false, err
 	}
+	return r.reconcileCertificateResource(ctx, instance, desired, logger)
+}
+
+// reconcileCertificates reconciles one Certificate in single-Deployment mode,
+// or one Certificate per ordinal in the multi-replica HTTPS topology. It
+// reports Ready only when every required Certificate is Ready.
+func (r *StrimziSchemaRegistryReconciler) reconcileCertificates(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	logger logr.Logger,
+) (bool, error) {
+	if !isOrdinalHTTPS(instance) {
+		return r.reconcileCertificate(ctx, instance, logger)
+	}
+	allReady := true
+	for i := 0; i < int(effectiveReplicas(instance)); i++ {
+		desired, err := desiredCertificateForOrdinal(instance, i)
+		if err != nil {
+			return false, err
+		}
+		ready, err := r.reconcileCertificateResource(ctx, instance, desired, logger)
+		if err != nil {
+			return false, err
+		}
+		if !ready {
+			allReady = false
+		}
+	}
+	return allReady, nil
+}
+
+func (r *StrimziSchemaRegistryReconciler) reconcileCertificateResource(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	desired *unstructured.Unstructured,
+	logger logr.Logger,
+) (bool, error) {
 	key := types.NamespacedName{Name: desired.GetName(), Namespace: desired.GetNamespace()}
 
 	existing := &unstructured.Unstructured{}
 	existing.SetGroupVersionKind(certManagerCertificateGVK)
-	err = r.Get(ctx, key, existing)
+	err := r.Get(ctx, key, existing)
 	switch {
 	case err == nil:
 		if _, ownerErr := r.ensureManagedBy(instance, existing, "Certificate", ownershipPolicyRejectUnowned); ownerErr != nil {
@@ -184,7 +236,8 @@ func (r *StrimziSchemaRegistryReconciler) reconcileCertificate(
 			}
 			return false, createErr
 		}
-		logger.Info("Created cert-manager Certificate", "Certificate.Name", desired.GetName(), "Secret.Name", certManagerTLSSecretName(instance))
+		secretName, _, _ := unstructured.NestedString(desired.Object, "spec", "secretName")
+		logger.Info("Created cert-manager Certificate", "Certificate.Name", desired.GetName(), "Secret.Name", secretName)
 		return false, nil
 	default:
 		return false, err
