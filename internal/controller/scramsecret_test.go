@@ -24,7 +24,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
+	kafka "github.com/strimzi/go/pkg/apis/kafka.strimzi.io/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -87,7 +87,7 @@ var _ = Describe("Reconcile with a missing KafkaUser SCRAM credential secret (C-
 						Type: kafka.SCRAM_SHA_512_KAFKALISTENERAUTHENTICATIONTYPE,
 					},
 				}},
-				Version: "4.1.0",
+				Version: testKafkaVersion,
 			}},
 		})).To(Succeed())
 		currentKafka := &kafka.Kafka{}

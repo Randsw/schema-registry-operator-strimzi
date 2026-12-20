@@ -23,7 +23,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
+	kafka "github.com/strimzi/go/pkg/apis/kafka.strimzi.io/v1"
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -69,7 +69,7 @@ var _ = Describe("Status during Deployment rollout", func() {
 						Tls:  false,
 						Type: kafka.INTERNAL_KAFKALISTENERTYPE,
 					}},
-					Version: "4.1.0",
+					Version: testKafkaVersion,
 				},
 			},
 		}

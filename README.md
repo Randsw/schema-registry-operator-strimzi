@@ -158,6 +158,11 @@ spec:
         host: "*"
 ```
 
+Strimzi writes the TLS `KafkaUser` secret with the PEM keys `ca.crt`, `user.crt` and `user.key`; Strimzi 1.4.0
+deprecates the legacy PKCS12 keys `user.p12` and `user.password`. The operator prefers the PEM keys and supports
+PEM-only secrets (no `user.p12` or `user.password`). A legacy secret containing `user.p12` still works when it
+also carries the `user.password` that unlocks the PKCS12 store.
+
 ### Step 3. Deploy the StrimziSchemaRegistry
 
 Now that there is a topic and a user, you can deploy the Schema Registry itself.

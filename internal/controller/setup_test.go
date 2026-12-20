@@ -37,7 +37,7 @@ import (
 
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
 	"github.com/randsw/schema-registry-operator-strimzi/internal/testutil"
-	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
+	kafka "github.com/strimzi/go/pkg/apis/kafka.strimzi.io/v1"
 )
 
 // the watch pipeline wired by SetupWithManager. The Kafka watch
@@ -112,7 +112,7 @@ var _ = Describe("Kafka CR watch pipeline (T-2)", func() {
 						Tls:  false,
 						Type: kafka.INTERNAL_KAFKALISTENERTYPE,
 					}},
-					Version: "4.1.0",
+					Version: testKafkaVersion,
 				},
 			},
 		}

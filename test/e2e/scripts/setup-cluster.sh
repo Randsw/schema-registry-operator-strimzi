@@ -28,7 +28,7 @@ esac
 echo ">>> Creating namespace $NAMESPACE"
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
 
-STRIMZI_VERSION="${STRIMZI_VERSION:-1.3.1}"
+STRIMZI_VERSION="${STRIMZI_VERSION:-1.4.0}"
 
 echo ">>> Installing Strimzi operator $STRIMZI_VERSION"
 helm upgrade --install --wait --timeout 15m --atomic \

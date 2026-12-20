@@ -23,7 +23,7 @@ import (
 // kafkaAuthImage is the Strimzi Kafka image used by the e2e cluster; its
 // official Java clients verify SCRAM credentials without an extra kcat
 // dependency and with the same TLS/SASL stack Schema Registry uses.
-const kafkaAuthImage = "quay.io/strimzi/kafka:1.3.1-kafka-4.3.2"
+const kafkaAuthImage = "quay.io/strimzi/kafka:1.4.0-kafka-4.3.2"
 
 // kafkaAuthProbe runs one-shot Kafka client pods that check SCRAM credentials.
 type kafkaAuthProbe struct {

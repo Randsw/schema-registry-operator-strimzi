@@ -33,7 +33,7 @@ import (
 	certprocessor "github.com/randsw/schema-registry-operator-strimzi/certProcessor"
 	"github.com/randsw/schema-registry-operator-strimzi/internal/testutil"
 	monitoring "github.com/randsw/schema-registry-operator-strimzi/metrics"
-	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
+	kafka "github.com/strimzi/go/pkg/apis/kafka.strimzi.io/v1"
 	apps "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -4588,12 +4588,23 @@ func TestCreateMTLSSecretFieldValidation(t *testing.T) {
 		{name: "missing ca.crt", userData: dropKey(fullPEMData, "ca.crt"), wantErrKey: "ca.crt"},
 		{name: "missing user.crt", userData: dropKey(fullPEMData, "user.crt"), wantErrKey: "user.crt"},
 		{name: "missing user.key", userData: dropKey(fullPEMData, "user.key"), wantErrKey: "user.key"},
-		{name: "missing user.password", userData: dropKey(fullPEMData, "user.password"), wantErrKey: "user.password"},
+		// user.password only belongs to the legacy PKCS12 path; a PEM-only
+		// secret (no user.p12, no user.password) is Strimzi 1.4.0's default
+		// posture and must still yield a valid keystore.
+		{name: "PEM-only secret without user.p12 or user.password proceeds", userData: map[string][]byte{
+			"ca.crt":   []byte(ca.CACertPEM),
+			"user.crt": []byte(uc.UserCertPEM),
+			"user.key": []byte(uc.UserKeyPEM),
+		}, wantErrKey: ""},
+		{name: "missing user.password without user.p12 proceeds on the PEM path", userData: dropKey(fullPEMData, "user.password"), wantErrKey: ""},
 		{name: "all PEM fields present proceeds", userData: fullPEMData, wantErrKey: ""},
 		{name: "user.p12 present without PEM fields proceeds", userData: map[string][]byte{
 			"user.p12":      uc.PKCS12Data,
 			"user.password": []byte("test1234"),
 		}, wantErrKey: ""},
+		{name: "user.p12 present without user.password is rejected", userData: map[string][]byte{
+			"user.p12": uc.PKCS12Data,
+		}, wantErrKey: "user.password"},
 		// An empty user.password cannot unlock a pre-built user.p12 (the
 		// PKCS12 decode uses it as the source store password), so it must be
 		// rejected with a clear validation error instead of a broken keystore
@@ -4649,6 +4660,11 @@ func TestCreateMTLSSecretFieldValidation(t *testing.T) {
 				if len(secret.Data[key]) == 0 {
 					t.Errorf("expected non-empty %q in the produced secret", key)
 				}
+			}
+			if _, err := certprocessor.NewCertProcessor(logr.Logger{}).KeystoreCertExpiry(
+				context.Background(), secret.Data["keystore.jks"], string(secret.Data["keystore_password"]),
+			); err != nil {
+				t.Errorf("expected a decodable JKS keystore, got: %v", err)
 			}
 		})
 	}

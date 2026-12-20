@@ -15,7 +15,7 @@ import (
 	"github.com/go-logr/logr"
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
 	certprocessor "github.com/randsw/schema-registry-operator-strimzi/certProcessor"
-	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
+	kafka "github.com/strimzi/go/pkg/apis/kafka.strimzi.io/v1"
 	apps "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -1578,21 +1578,19 @@ func (r *StrimziSchemaRegistryReconciler) createMTLSSecret(instance *strimziregi
 	clientCert := string(userSecret.Data["user.crt"])
 	clientKey := string(userSecret.Data["user.key"])
 	clientp12 := string(userSecret.Data["user.p12"])
-	userPasswordData, ok := userSecret.Data["user.password"]
-	if !ok {
-		return nil, false, go_err.New("user.password field is missing from KafkaUser secret; this field is required for keystore creation")
-	}
+	userPasswordData := userSecret.Data["user.password"]
 	userPassword := string(userPasswordData)
 
 	// A pre-built user.p12 is encrypted with the KafkaUser's user.password:
-	// the PKCS12 decode unlocks the source store with that password, so an
-	// empty value cannot be replaced by a generated one (the generated
-	// password would not open the p12 and the decode fails). Reject it up
-	// front with a clear validation error instead of a broken keystore
-	// generation downstream. On the PEM path (no user.p12) an empty password
-	// is fine: the keystore is sealed with the generated password itself.
+	// the PKCS12 decode unlocks the source store with that password, so a
+	// missing or empty value cannot be replaced by a generated one (the
+	// generated password would not open the p12 and the decode fails). Reject
+	// it up front with a clear validation error instead of a broken keystore
+	// generation downstream. On the PEM path (no user.p12) user.password is
+	// not needed: the keystore is sealed with a freshly generated password,
+	// which matches Strimzi 1.4.0's PEM-only KafkaUser secret posture.
 	if clientp12 != "" && len(userPasswordData) == 0 {
-		return nil, false, go_err.New("user.password field is empty in the KafkaUser secret; it is required as the PKCS12 keystore password when user.p12 is present")
+		return nil, false, go_err.New("user.password field is missing or empty in the KafkaUser secret; it is required as the PKCS12 keystore password when user.p12 is present")
 	}
 
 	// Validate the certificate material the keystore pipeline dereferences.

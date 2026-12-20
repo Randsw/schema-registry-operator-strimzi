@@ -24,7 +24,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
+	kafka "github.com/strimzi/go/pkg/apis/kafka.strimzi.io/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -73,7 +73,7 @@ var _ = Describe("CR deletion without a finalizer (T-10)", func() {
 						Tls:  false,
 						Type: kafka.INTERNAL_KAFKALISTENERTYPE,
 					}},
-					Version: "4.1.0",
+					Version: testKafkaVersion,
 				},
 			},
 		})).To(Succeed())

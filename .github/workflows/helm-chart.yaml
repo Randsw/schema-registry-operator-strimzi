@@ -78,7 +78,7 @@ jobs:
       - name: Install Strimzi CRDs for the chart install test
         if: steps.changed-files-helm-chart.outputs.helm_any_changed == 'true'
         run: |
-          helm show crds oci://quay.io/strimzi-helm/strimzi-kafka-operator --version 1.3.1 | kubectl apply -f -
+          helm show crds oci://quay.io/strimzi-helm/strimzi-kafka-operator --version 1.4.0 | kubectl apply -f -
 
       - name: Run chart-testing (install)
         run: ct install --config ct.yaml --all

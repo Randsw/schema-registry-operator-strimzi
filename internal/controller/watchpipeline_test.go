@@ -32,7 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
-	kafka "github.com/scholzj/strimzi-go/pkg/apis/kafka.strimzi.io/v1"
+	kafka "github.com/strimzi/go/pkg/apis/kafka.strimzi.io/v1"
 )
 
 // the KafkaUser secret watch pipeline end to end. The unit tests pin
@@ -89,7 +89,7 @@ var _ = Describe("KafkaUser secret watch pipeline", func() {
 							},
 						},
 					},
-					Version: "4.1.0",
+					Version: testKafkaVersion,
 				},
 			},
 		}
@@ -272,7 +272,7 @@ var _ = Describe("Service ClusterIP to NodePort transition", func() {
 					Listeners: []kafka.GenericKafkaListener{
 						{Name: "plain", Port: 9092, Tls: false, Type: kafka.INTERNAL_KAFKALISTENERTYPE},
 					},
-					Version: "4.1.0",
+					Version: testKafkaVersion,
 				},
 			},
 		}
