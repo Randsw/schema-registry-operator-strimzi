@@ -1,3 +1,9 @@
+## [1.25.1](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.25.0...1.25.1) (2026-12-20)
+
+### 🛠 Fixes
+
+* align Strimzi compatibility baseline to 1.4.0 ([#391](https://github.com/Randsw/schema-registry-operator-strimzi/issues/391)) ([a3268a3](https://github.com/Randsw/schema-registry-operator-strimzi/commit/a3268a384bc231ac0f368e24ee54d481ac7a2a66))
+
 ## [1.25.0](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.24.0...1.25.0) (2026-12-19)
 
 ### 🚀 Features
