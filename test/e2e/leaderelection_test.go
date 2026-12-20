@@ -4,6 +4,9 @@ package e2e
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -28,6 +31,9 @@ var _ = Describe("StrimziSchemaRegistry e2e operator leader failover scenario", 
 	const (
 		operatorDeployment = "ssr-operator"
 		leaderLease        = "94c1580d.randsw.code"
+		// leaseFailoverTimeout bounds the hand-over after the leader pod is
+		// deleted; the lease itself expires within LeaseDuration (15s).
+		leaseFailoverTimeout = 60 * time.Second
 	)
 
 	var fixture *registryFixture
@@ -39,7 +45,7 @@ var _ = Describe("StrimziSchemaRegistry e2e operator leader failover scenario", 
 	AfterAll(func() {
 		ctx := context.Background()
 		By("restoring the operator replica count")
-		scaleOperator(ctx, operatorDeployment, 1)
+		scaleOperator(ctx, operatorDeployment, 2)
 		By("deleting the isolated StrimziSchemaRegistry CR")
 		fixture.delete(ctx)
 		By("deleting the isolated KafkaUser")
@@ -88,10 +94,26 @@ var _ = Describe("StrimziSchemaRegistry e2e operator leader failover scenario", 
 		if i := strings.Index(oldLeader, "_"); i > 0 {
 			podName = oldLeader[:i]
 		}
+
+		By("asserting the standby replica serves /readyz while not holding the lease")
+		standbyPod := operatorStandbyPod(ctx, podName)
+		Expect(standbyPod.Name).NotTo(Equal(podName))
+		Expect(podReady(&standbyPod)).To(BeTrue(), "standby operator pod must be Ready")
+		localPort, stop, err := startPodPortForward(ctx, standbyPod, 8081)
+		Expect(err).NotTo(HaveOccurred())
+		defer stop()
+		readyzResp, err := (&http.Client{Timeout: 10 * time.Second}).Get(fmt.Sprintf("http://127.0.0.1:%d/readyz", localPort))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = readyzResp.Body.Close() }()
+		body, err := io.ReadAll(readyzResp.Body)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(readyzResp.StatusCode).To(Equal(http.StatusOK))
+		Expect(string(body)).To(ContainSubstring("ok"))
+
 		leaderPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: scenario.Namespace}}
 		Expect(k8sClient.Delete(ctx, leaderPod, client.GracePeriodSeconds(0))).To(Succeed())
 
-		By("waiting for the standby to acquire the lease")
+		By("waiting for the standby to acquire the lease within the lease failover window")
 		Eventually(func(g Gomega) {
 			lease := &coordinationv1.Lease{}
 			g.Expect(k8sClient.Get(ctx, types.NamespacedName{
@@ -102,7 +124,7 @@ var _ = Describe("StrimziSchemaRegistry e2e operator leader failover scenario", 
 			g.Expect(*lease.Spec.HolderIdentity).NotTo(Equal(oldLeader),
 				"the deleted leader must not keep the lease")
 			g.Expect(*lease.Spec.HolderIdentity).NotTo(BeEmpty())
-		}, readyTimeout, 2*time.Second).Should(Succeed())
+		}, leaseFailoverTimeout, 2*time.Second).Should(Succeed())
 
 		By("applying a spec change through the new leader")
 		Expect(fixture.apply(ctx, false, true, nil, func(spec *v1beta1.StrimziSchemaRegistrySpec) {
@@ -118,7 +140,7 @@ var _ = Describe("StrimziSchemaRegistry e2e operator leader failover scenario", 
 			}
 			g.Expect(value).To(Equal("backward"),
 				"the standby leader must apply the compatibility-level spec change")
-		}, readyTimeout, 2*time.Second).Should(Succeed())
+		}, leaseFailoverTimeout, 2*time.Second).Should(Succeed())
 		fixture.waitReady(ctx)
 		fixture.waitRollout(ctx)
 
@@ -132,6 +154,31 @@ var _ = Describe("StrimziSchemaRegistry e2e operator leader failover scenario", 
 			"a leader failover plus spec change must not regenerate the managed REST certificate")
 	})
 })
+
+// operatorStandbyPod returns a ready operator pod whose name differs from the
+// current lease holder (leaderPodName).
+func operatorStandbyPod(ctx context.Context, leaderPodName string) corev1.Pod {
+	var standby corev1.Pod
+	Eventually(func(g Gomega) {
+		dep := &appsv1.Deployment{}
+		g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+			Name:      "ssr-operator",
+			Namespace: scenario.Namespace,
+		}, dep)).To(Succeed())
+		pods := &corev1.PodList{}
+		g.Expect(k8sClient.List(ctx, pods, client.InNamespace(scenario.Namespace),
+			client.MatchingLabels(dep.Spec.Selector.MatchLabels))).To(Succeed())
+		for _, pod := range pods.Items {
+			if pod.Name == leaderPodName || !podReady(&pod) {
+				continue
+			}
+			standby = pod
+			return
+		}
+		g.Expect(standby.Name).NotTo(BeEmpty(), "no ready standby operator pod found")
+	}, statusTimeout, 2*time.Second).Should(Succeed())
+	return standby
+}
 
 func scaleOperator(ctx context.Context, name string, replicas int32) {
 	Eventually(func(g Gomega) {

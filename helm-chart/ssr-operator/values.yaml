@@ -2,7 +2,10 @@
 # This is a YAML-formatted file.
 # Declare variables to be passed into your templates.
 
-replicaCount: 1
+# Two replicas give operator leader-election failover redundancy. All writes
+# are gated by the controller-runtime leader lease; the standby pod serves
+# only health/readiness probes and metrics.
+replicaCount: 2
 
 image:
   repository: ghcr.io/randsw/strimzi-schema-registry-operator
@@ -27,7 +30,10 @@ image:
       cpu: 10m
       # 256Mi: steady-state Go runtime usage plus room for the bursty
       # certificate-generation memory above without guaranteed-CPU-style
-      # throttling of the reconciliation loop.
+      # throttling of the reconciliation loop. In cluster-scoped mode the
+      # manager caches all Secrets cluster-wide on every replica; very large
+      # clusters (tens of thousands of Secrets) should raise this or set
+      # rbac.namespaceScoped=true.
       memory: 256Mi
   securityContext:
     allowPrivilegeEscalation: false
@@ -109,11 +115,35 @@ metrics:
 
 terminationGracePeriodSeconds: 10
 
+# Operator PodDisruptionBudget: with 2 replicas a node drain may evict at most
+# one pod at a time so the leader (or standby) is never both down at once.
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+# Default soft spreading across nodes; overridable with --set or a values
+# override. The template injects this release's selector labels into each
+# entry's labelSelector unless one is explicitly provided.
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway
+
 nodeSelector: {}
 
 tolerations: []
 
-affinity: {}
+# Default soft anti-affinity on the operator's selector labels, overridable
+# with a normal affinity values override.
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels:
+              control-plane: controller-manager
 
 # RBAC scope for the operator (B21). When namespaceScoped is false (the
 # default) the manager RBAC is rendered as ClusterRole/ClusterRoleBinding and

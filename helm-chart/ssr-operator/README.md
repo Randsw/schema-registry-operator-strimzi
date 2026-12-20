@@ -43,7 +43,8 @@ granting it.
 
 ## What the chart installs
 
-- The operator `Deployment` (image `ghcr.io/randsw/strimzi-schema-registry-operator`).
+- The operator `Deployment` (image `ghcr.io/randsw/strimzi-schema-registry-operator`), 2 replicas by default.
+- A `PodDisruptionBudget` (`maxUnavailable: 1`, enabled by default) protecting the operator replicas.
 - The `StrimziSchemaRegistry` CRD.
 - RBAC for the operator (see the scoping option below).
 - A leader-election `Role`/`RoleBinding` in the release namespace.
@@ -51,8 +52,9 @@ granting it.
 
 ## Resource naming
 
-Namespaced resources (`Deployment`, `Service`, `ServiceAccount`, namespaced
-`Role`/`RoleBinding`) are named from the chart's `fullname` template, which
+Namespaced resources (`Deployment`, `PodDisruptionBudget`, `Service`,
+`ServiceAccount`, namespaced `Role`/`RoleBinding`) are named from the chart's
+`fullname` template, which
 derives from the Helm release name (e.g. release `ssr-operator` →
 `ssr-operator`, release `registry-two` → `registry-two-ssr-operator`). Keep
 `nameOverride` empty so the names vary per release.
@@ -132,11 +134,36 @@ helm install ssr-operator ./helm-chart/ssr-operator --set rbac.namespaceScoped=t
 In namespace-scoped mode, `StrimziSchemaRegistry` CRs (and the Strimzi Kafka
 cluster they reference) must live in the release namespace.
 
+## High availability
+
+By default the chart runs **2 operator replicas** with leader election (Lease
+lock `94c1580d.randsw.code` in the release namespace). Only the elected leader
+reconciles; the standby serves `/healthz`, `/readyz` and metrics. The default
+lease timings are `LeaseDuration=15s`, `RenewDeadline=10s`, `RetryPeriod=2s`,
+so a crashed leader is replaced within roughly 15 seconds. Voluntary shutdown
+releases the lease immediately.
+
+The chart also creates an operator `PodDisruptionBudget` (`maxUnavailable: 1`),
+sets soft `topologySpreadConstraints` across `kubernetes.io/hostname`, and
+adds a preferred pod anti-affinity. Both scheduling defaults are soft
+(`ScheduleAnyway`, `preferredDuringSchedulingIgnoredDuringExecution`) so the
+chart still schedules on single-node clusters, and they can be overridden
+with the `topologySpreadConstraints` and `affinity` values.
+
+Each replica caches the resources the operator watches. In the default
+cluster-scoped mode this includes **all Secrets cluster-wide**; very large
+clusters (tens of thousands of Secrets) should raise `image.resources` memory
+or set `rbac.namespaceScoped=true`.
+
 ## Values
 
 | Key | Default | Description |
 |---|---|---|
-| `replicaCount` | `1` | Operator replicas. |
+| `replicaCount` | `2` | Operator replicas (leader election keeps one active writer). |
+| `podDisruptionBudget.enabled` | `true` | Render the operator `PodDisruptionBudget`. |
+| `podDisruptionBudget.maxUnavailable` | `1` | Pods that may be evicted at once by a drain. |
+| `topologySpreadConstraints` | hostname, maxSkew 1, ScheduleAnyway | Soft spreading across nodes; the release selector labels are injected into each constraint's `labelSelector` unless overridden. |
+| `affinity` | preferred pod anti-affinity on hostname | Scheduling affinity; override the whole block to replace the default soft anti-affinity. |
 | `image.repository` | `ghcr.io/randsw/strimzi-schema-registry-operator` | Operator image. |
 | `image.tag` | *(unset)* | Operator image tag. Defaults to the chart `appVersion` (the operator version the chart was released with); override only to pin a different build, and avoid mutable tags such as `latest`. |
 | `metrics.enabled` | `true` | Create a `Service` for the operator metrics endpoint. |

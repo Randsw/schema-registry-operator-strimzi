@@ -18,10 +18,12 @@ import (
 	"github.com/prometheus/common/model"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
 )
@@ -40,8 +42,9 @@ import (
 // secure endpoint actually serves metrics. The plain-HTTP opt-out is covered
 // by the chart rendering tests.
 const (
-	operatorMetricsServiceName = "ssr-operator-metrics-service"
-	operatorMetricsRemotePort  = 8080
+	operatorMetricsRemotePort = 8080
+
+	leaderElectionLeaseName = "94c1580d.randsw.code"
 
 	// metricsScraperServiceAccount is the ServiceAccount the scenario binds to
 	// the chart's metrics-reader ClusterRole to obtain a scrape token.
@@ -66,8 +69,12 @@ var _ = Describe("StrimziSchemaRegistry e2e operator metrics scenario", Ordered,
 		waitForReadyCondition(ctx, readyTimeout)
 		waitForDeploymentRollout(ctx, readyTimeout)
 
-		By("port-forwarding the operator metrics endpoint")
-		localPort, stop, err := startPortForward(ctx, operatorMetricsServiceName, operatorMetricsRemotePort)
+		By("port-forwarding the active leader's operator metrics endpoint")
+		// The chart now runs two operator replicas. Only the leader reconciles,
+		// so only it updates the instance-count gauge; target the lease holder
+		// rather than whichever backing pod the Service happens to pick.
+		leaderPod := activeOperatorPod(ctx)
+		localPort, stop, err := startPodPortForward(ctx, leaderPod, operatorMetricsRemotePort)
 		Expect(err).NotTo(HaveOccurred())
 		defer stop()
 
@@ -104,6 +111,32 @@ var _ = Describe("StrimziSchemaRegistry e2e operator metrics scenario", Ordered,
 		}, statusTimeout, 2*time.Second).Should(Succeed())
 	})
 })
+
+// activeOperatorPod resolves the operator pod currently holding the leader
+// lease so metrics scrapes land on the process that reconciles CRs.
+func activeOperatorPod(ctx context.Context) corev1.Pod {
+	var leader corev1.Pod
+	Eventually(func(g Gomega) {
+		lease := &coordinationv1.Lease{}
+		g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+			Name:      leaderElectionLeaseName,
+			Namespace: scenario.Namespace,
+		}, lease)).To(Succeed())
+		g.Expect(lease.Spec.HolderIdentity).NotTo(BeNil())
+		holder := *lease.Spec.HolderIdentity
+		g.Expect(holder).NotTo(BeEmpty())
+		podName := holder
+		if i := strings.Index(holder, "_"); i > 0 {
+			podName = holder[:i]
+		}
+		g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+			Name:      podName,
+			Namespace: scenario.Namespace,
+		}, &leader)).To(Succeed())
+		g.Expect(podReady(&leader)).To(BeTrue(), "leader operator pod is not ready")
+	}, statusTimeout, time.Second).Should(Succeed())
+	return leader
+}
 
 // metricsHTTPClient skips TLS verification: the port-forward targets the
 // operator pod directly and controller-runtime's in-memory self-signed serving

@@ -20,7 +20,10 @@ spec:
   selector:
     matchLabels:
       control-plane: controller-manager
-  replicas: 1
+  # Two replicas give operator leader-election failover redundancy. All
+  # writes are gated by the controller-runtime leader lease; standby pods
+  # serve only health/readiness probes and metrics.
+  replicas: 2
   template:
     metadata:
       annotations:
@@ -54,6 +57,25 @@ spec:
         # standard and mirrored by the Helm chart's podSecurityContext.
         seccompProfile:
           type: RuntimeDefault
+      # Soft spread + preferred anti-affinity keep the two operator replicas on
+      # different nodes when capacity permits, without blocking a single-node
+      # cluster. Mirrored by the Helm chart defaults (values.yaml).
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            control-plane: controller-manager
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  control-plane: controller-manager
       containers:
       - command:
         - /manager

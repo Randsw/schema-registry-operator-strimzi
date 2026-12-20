@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -412,9 +413,11 @@ func TestRenderedDeploymentAlwaysSetsReplicas(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		sets []string
+		want float64
 	}{
-		{name: "default values", sets: nil},
-		{name: "rbac.namespaceScoped=true", sets: []string{"--set", "rbac.namespaceScoped=true"}},
+		{name: "default values", sets: nil, want: 2},
+		{name: "replicaCount override", sets: []string{"--set", "replicaCount=3"}, want: 3},
+		{name: "rbac.namespaceScoped=true", sets: []string{"--set", "rbac.namespaceScoped=true"}, want: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			docs := renderedDocs(t, renderChart(t, tc.sets...))
@@ -424,10 +427,67 @@ func TestRenderedDeploymentAlwaysSetsReplicas(t *testing.T) {
 			if !ok {
 				t.Fatal("rendered Deployment has no numeric spec.replicas; the autoscaling guard must stay removed so replicas always render from replicaCount")
 			}
-			if replicas != 1 {
-				t.Errorf("rendered Deployment spec.replicas = %v, want 1 (the replicaCount default)", replicas)
+			if replicas != tc.want {
+				t.Errorf("rendered Deployment spec.replicas = %v, want %v (the replicaCount default/override)", replicas, tc.want)
 			}
 		})
+	}
+}
+
+// TestRenderedOperatorHADefaults locks the chart's operator HA defaults:
+// 2 replicas, soft hostname topology spread selecting the operator pods,
+// preferred pod anti-affinity, and an enabled maxUnavailable=1 PDB that can
+// be turned off with podDisruptionBudget.enabled=false.
+func TestRenderedOperatorHADefaults(t *testing.T) {
+	if !helmAvailable(t) {
+		t.Skip("helm not installed; skipping helm template rendering test")
+	}
+	docs := renderedDocs(t, renderChart(t))
+	dep := findRendered(t, docs, "Deployment", "")
+	spec, _ := dep["spec"].(map[string]any)
+	if replicas, _ := spec["replicas"].(float64); replicas != 2 {
+		t.Errorf("rendered Deployment spec.replicas = %v, want 2", spec["replicas"])
+	}
+	selectorLabels, _ := spec["selector"].(map[string]any)["matchLabels"].(map[string]any)
+	template, _ := spec["template"].(map[string]any)
+	podSpec, _ := template["spec"].(map[string]any)
+
+	spreads, _ := podSpec["topologySpreadConstraints"].([]any)
+	if len(spreads) != 1 {
+		t.Fatalf("rendered topologySpreadConstraints = %v, want one hostname spread", podSpec["topologySpreadConstraints"])
+	}
+	spread, _ := spreads[0].(map[string]any)
+	if spread["topologyKey"] != "kubernetes.io/hostname" ||
+		spread["maxSkew"] != float64(1) ||
+		spread["whenUnsatisfiable"] != "ScheduleAnyway" {
+		t.Errorf("rendered topology spread = %v, want hostname/maxSkew=1/ScheduleAnyway", spread)
+	}
+	spreadLabels, _ := spread["labelSelector"].(map[string]any)["matchLabels"].(map[string]any)
+	if !reflect.DeepEqual(spreadLabels, selectorLabels) {
+		t.Errorf("rendered topology spread selector = %v, want deployment selector %v", spreadLabels, selectorLabels)
+	}
+
+	affinity, _ := podSpec["affinity"].(map[string]any)
+	paa, _ := affinity["podAntiAffinity"].(map[string]any)
+	if preferred, _ := paa["preferredDuringSchedulingIgnoredDuringExecution"].([]any); len(preferred) == 0 {
+		t.Error("rendered pod must carry default preferred podAntiAffinity")
+	}
+
+	pdb := findRendered(t, docs, "PodDisruptionBudget", "")
+	pdbSpec, _ := pdb["spec"].(map[string]any)
+	if maxUnavailable, _ := pdbSpec["maxUnavailable"].(float64); maxUnavailable != 1 {
+		t.Errorf("rendered PDB maxUnavailable = %v, want 1", pdbSpec["maxUnavailable"])
+	}
+	pdbSelectorLabels, _ := pdbSpec["selector"].(map[string]any)["matchLabels"].(map[string]any)
+	if !reflect.DeepEqual(pdbSelectorLabels, selectorLabels) {
+		t.Errorf("rendered PDB selector = %v, want deployment selector %v", pdbSelectorLabels, selectorLabels)
+	}
+
+	disabledDocs := renderedDocs(t, renderChart(t, "--set", "podDisruptionBudget.enabled=false"))
+	for _, doc := range disabledDocs {
+		if doc["kind"] == "PodDisruptionBudget" {
+			t.Error("podDisruptionBudget.enabled=false must not render a PodDisruptionBudget")
+		}
 	}
 }
 

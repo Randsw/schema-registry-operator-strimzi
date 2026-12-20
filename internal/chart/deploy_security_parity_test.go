@@ -47,6 +47,20 @@ type deploymentSecurity struct {
 	capabilitiesDrop                  []string
 	metricsSecure                     bool
 	tmpEmptyDir                       bool
+	// HA fields (P3-5..P3-8): replicas, leader election flag, default
+	// topology spreading, and preferred pod anti-affinity.
+	replicas        int32
+	leaderElect     bool
+	topologySpread  []topologySpreadConstraint
+	podAntiAffinity bool
+}
+
+// topologySpreadConstraint is the normalized subset of a
+// topologySpreadConstraints entry both deploy paths must agree on.
+type topologySpreadConstraint struct {
+	MaxSkew           int32
+	TopologyKey       string
+	WhenUnsatisfiable string
 }
 
 // chartValuesSecurity is the subset of values.yaml the chart renders into the
@@ -71,6 +85,21 @@ type chartValuesSecurity struct {
 	Metrics struct {
 		Secure *bool `yaml:"secure"`
 	} `yaml:"metrics"`
+	ReplicaCount        int32 `yaml:"replicaCount" json:"replicaCount"`
+	PodDisruptionBudget struct {
+		Enabled        *bool  `yaml:"enabled" json:"enabled"`
+		MaxUnavailable *int32 `yaml:"maxUnavailable" json:"maxUnavailable"`
+	} `yaml:"podDisruptionBudget" json:"podDisruptionBudget"`
+	TopologySpreadConstraints []struct {
+		MaxSkew           int32  `yaml:"maxSkew" json:"maxSkew"`
+		TopologyKey       string `yaml:"topologyKey" json:"topologyKey"`
+		WhenUnsatisfiable string `yaml:"whenUnsatisfiable" json:"whenUnsatisfiable"`
+	} `yaml:"topologySpreadConstraints" json:"topologySpreadConstraints"`
+	Affinity struct {
+		PodAntiAffinity struct {
+			Preferred []any `yaml:"preferredDuringSchedulingIgnoredDuringExecution" json:"preferredDuringSchedulingIgnoredDuringExecution"`
+		} `yaml:"podAntiAffinity" json:"podAntiAffinity"`
+	} `yaml:"affinity" json:"affinity"`
 }
 
 // findDeploymentDoc returns the first Deployment document from a rendered
@@ -84,6 +113,123 @@ func findDeploymentDoc(t *testing.T, docs []map[string]any) map[string]any {
 	}
 	t.Fatalf("no Deployment in the rendered manifests:\n%s", renderedSummary(docs))
 	return nil
+}
+
+// findPDBDoc returns the first PodDisruptionBudget document from a rendered
+// stream, failing when none exists.
+func findPDBDoc(t *testing.T, docs []map[string]any) map[string]any {
+	t.Helper()
+	for _, doc := range docs {
+		if doc["kind"] == "PodDisruptionBudget" {
+			return doc
+		}
+	}
+	t.Fatalf("no PodDisruptionBudget in the rendered manifests:\n%s", renderedSummary(docs))
+	return nil
+}
+
+func int32Value(v any) int32 {
+	switch n := v.(type) {
+	case float64:
+		return int32(n)
+	case int64:
+		return int32(n)
+	case int:
+		return int32(n)
+	default:
+		return 0
+	}
+}
+
+func pdbMaxUnavailable(t *testing.T, pdb map[string]any) int32 {
+	t.Helper()
+	spec, _ := pdb["spec"].(map[string]any)
+	raw := spec["maxUnavailable"]
+	if s, ok := raw.(string); ok {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			t.Fatalf("invalid PDB maxUnavailable %q: %v", s, err)
+		}
+		return int32(n)
+	}
+	return int32Value(raw)
+}
+
+func hasLeaderElectFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--leader-elect" || strings.HasPrefix(arg, "--leader-elect=") {
+			return true
+		}
+	}
+	return false
+}
+
+func topologySpreadFromPodSpec(t *testing.T, podSpec map[string]any) []topologySpreadConstraint {
+	t.Helper()
+	raw, _ := podSpec["topologySpreadConstraints"].([]any)
+	out := make([]topologySpreadConstraint, 0, len(raw))
+	for _, item := range raw {
+		m, _ := item.(map[string]any)
+		if m == nil {
+			continue
+		}
+		out = append(out, topologySpreadConstraint{
+			MaxSkew:           int32Value(m["maxSkew"]),
+			TopologyKey:       stringValue(m["topologyKey"]),
+			WhenUnsatisfiable: stringValue(m["whenUnsatisfiable"]),
+		})
+	}
+	return out
+}
+
+func hasPreferredPodAntiAffinity(podSpec map[string]any) bool {
+	affinity, _ := podSpec["affinity"].(map[string]any)
+	paa, _ := affinity["podAntiAffinity"].(map[string]any)
+	preferred, _ := paa["preferredDuringSchedulingIgnoredDuringExecution"].([]any)
+	return len(preferred) > 0
+}
+
+// assertSpreadSelectsDeployment checks every topology spread constraint uses
+// the same matchLabels as its Deployment selector, so it spreads the pods it
+// is meant to protect.
+func assertSpreadSelectsDeployment(t *testing.T, path string, dep map[string]any) {
+	t.Helper()
+	spec, _ := dep["spec"].(map[string]any)
+	selector, _ := spec["selector"].(map[string]any)
+	wantLabels, _ := selector["matchLabels"].(map[string]any)
+	template, _ := spec["template"].(map[string]any)
+	podSpec, _ := template["spec"].(map[string]any)
+	spreads, _ := podSpec["topologySpreadConstraints"].([]any)
+	if len(spreads) == 0 {
+		t.Errorf("%s has no topologySpreadConstraints", path)
+		return
+	}
+	for i, raw := range spreads {
+		item, _ := raw.(map[string]any)
+		ls, _ := item["labelSelector"].(map[string]any)
+		got, _ := ls["matchLabels"].(map[string]any)
+		if !reflect.DeepEqual(got, wantLabels) {
+			t.Errorf("%s topologySpreadConstraints[%d].labelSelector.matchLabels = %v, want deployment selector %v", path, i, got, wantLabels)
+		}
+	}
+}
+
+// assertPDBSelectsDeployment verifies a PDB has maxUnavailable=1 and selects
+// the same pods as its Deployment.
+func assertPDBSelectsDeployment(t *testing.T, path string, pdb, dep map[string]any) {
+	t.Helper()
+	if got := pdbMaxUnavailable(t, pdb); got != 1 {
+		t.Errorf("%s PDB maxUnavailable = %d, want 1", path, got)
+	}
+	spec, _ := dep["spec"].(map[string]any)
+	selector, _ := spec["selector"].(map[string]any)
+	wantLabels, _ := selector["matchLabels"].(map[string]any)
+	pdbSpec, _ := pdb["spec"].(map[string]any)
+	pdbSelector, _ := pdbSpec["selector"].(map[string]any)
+	gotLabels, _ := pdbSelector["matchLabels"].(map[string]any)
+	if !reflect.DeepEqual(gotLabels, wantLabels) {
+		t.Errorf("%s PDB selector.matchLabels = %v, want deployment selector %v", path, gotLabels, wantLabels)
+	}
 }
 
 // securityFromDeployment normalizes the security-relevant fields of a
@@ -124,8 +270,12 @@ func securityFromDeployment(t *testing.T, dep map[string]any) deploymentSecurity
 		capabilitiesDrop:                  drop,
 		// --metrics-secure defaults to true in cmd/main.go, so an absent flag
 		// is secure; only an explicit false opts out.
-		metricsSecure: metricsFlag(containerArgs(t, dep)) != "false",
-		tmpEmptyDir:   hasTmpEmptyDir(podSpec),
+		metricsSecure:   metricsFlag(containerArgs(t, dep)) != "false",
+		tmpEmptyDir:     hasTmpEmptyDir(podSpec),
+		replicas:        int32Value(spec["replicas"]),
+		leaderElect:     hasLeaderElectFlag(containerArgs(t, dep)),
+		topologySpread:  topologySpreadFromPodSpec(t, podSpec),
+		podAntiAffinity: hasPreferredPodAntiAffinity(podSpec),
 	}
 }
 
@@ -161,6 +311,14 @@ func securityFromValues(t *testing.T, valuesData, deploymentTemplate []byte) dep
 	}
 	secure := values.Metrics.Secure != nil && *values.Metrics.Secure
 	tpl := string(deploymentTemplate)
+	spreads := make([]topologySpreadConstraint, 0, len(values.TopologySpreadConstraints))
+	for _, c := range values.TopologySpreadConstraints {
+		spreads = append(spreads, topologySpreadConstraint{
+			MaxSkew:           c.MaxSkew,
+			TopologyKey:       c.TopologyKey,
+			WhenUnsatisfiable: c.WhenUnsatisfiable,
+		})
+	}
 	return deploymentSecurity{
 		podRunAsNonRoot:                   values.PodSecurityContext.RunAsNonRoot != nil && *values.PodSecurityContext.RunAsNonRoot,
 		podSeccompType:                    values.PodSecurityContext.SeccompProfile.Type,
@@ -170,6 +328,10 @@ func securityFromValues(t *testing.T, valuesData, deploymentTemplate []byte) dep
 		capabilitiesDrop:                  append([]string(nil), values.Image.SecurityContext.Capabilities.Drop...),
 		metricsSecure:                     secure,
 		tmpEmptyDir:                       strings.Contains(tpl, "mountPath: /tmp") && strings.Contains(tpl, "emptyDir:"),
+		replicas:                          values.ReplicaCount,
+		leaderElect:                       strings.Contains(tpl, "--leader-elect"),
+		topologySpread:                    spreads,
+		podAntiAffinity:                   len(values.Affinity.PodAntiAffinity.Preferred) > 0,
 	}
 }
 
@@ -194,12 +356,20 @@ func assertDeploySecurityParity(t *testing.T, leftPath, rightPath string, left, 
 	check("container securityContext.capabilities.drop", left.capabilitiesDrop, right.capabilitiesDrop)
 	check("metrics secure", left.metricsSecure, right.metricsSecure)
 	check("/tmp emptyDir", left.tmpEmptyDir, right.tmpEmptyDir)
+	check("replicas", left.replicas, right.replicas)
+	check("--leader-elect flag", left.leaderElect, right.leaderElect)
+	check("topologySpreadConstraints", left.topologySpread, right.topologySpread)
+	check("preferred podAntiAffinity", left.podAntiAffinity, right.podAntiAffinity)
 
 	if !left.podRunAsNonRoot || left.podSeccompType != "RuntimeDefault" ||
 		left.containerAllowPrivilegeEscalation || !left.containerReadOnlyRootFilesystem ||
 		!left.containerRunAsNonRoot || !slices.Contains(left.capabilitiesDrop, "ALL") ||
 		!left.metricsSecure || !left.tmpEmptyDir {
 		t.Errorf("%s does not meet the PSS restricted + secure-metrics contract: %+v", leftPath, left)
+	}
+	wantSpread := []topologySpreadConstraint{{MaxSkew: 1, TopologyKey: "kubernetes.io/hostname", WhenUnsatisfiable: "ScheduleAnyway"}}
+	if left.replicas != 2 || !left.leaderElect || !reflect.DeepEqual(left.topologySpread, wantSpread) || !left.podAntiAffinity {
+		t.Errorf("%s does not meet the operator HA defaults contract (replicas=2, --leader-elect, hostname spread, preferred anti-affinity): %+v", leftPath, left)
 	}
 }
 
@@ -227,6 +397,39 @@ func TestDeployPathsSourceSecurityParity(t *testing.T) {
 	valuesSecurity := securityFromValues(t, valuesData, templateData)
 
 	assertDeploySecurityParity(t, "config/manager/manager.yaml", "helm-chart/ssr-operator/values.yaml", managerSecurity, valuesSecurity)
+
+	// PDB source parity: both install paths must enable a maxUnavailable=1
+	// PodDisruptionBudget, and the chart must gate it on the documented flag.
+	pdbData, err := os.ReadFile(filepath.Join(root, "config", "manager", "pdb.yaml"))
+	if err != nil {
+		t.Fatalf("failed to read config/manager/pdb.yaml: %v", err)
+	}
+	managerPDBMax := pdbMaxUnavailable(t, findPDBDoc(t, renderedDocs(t, pdbData)))
+	var valuesChart struct {
+		PodDisruptionBudget struct {
+			Enabled        *bool  `yaml:"enabled" json:"enabled"`
+			MaxUnavailable *int32 `yaml:"maxUnavailable" json:"maxUnavailable"`
+		} `yaml:"podDisruptionBudget" json:"podDisruptionBudget"`
+	}
+	if err := sigsyaml.Unmarshal(valuesData, &valuesChart); err != nil {
+		t.Fatalf("failed to parse values.yaml: %v", err)
+	}
+	if managerPDBMax != 1 {
+		t.Errorf("config/manager/pdb.yaml maxUnavailable = %d, want 1", managerPDBMax)
+	}
+	if valuesChart.PodDisruptionBudget.Enabled == nil || !*valuesChart.PodDisruptionBudget.Enabled {
+		t.Error("values.yaml podDisruptionBudget.enabled must default to true")
+	}
+	if valuesChart.PodDisruptionBudget.MaxUnavailable == nil || *valuesChart.PodDisruptionBudget.MaxUnavailable != managerPDBMax {
+		t.Errorf("values.yaml podDisruptionBudget.maxUnavailable = %v, want %d to match config/manager/pdb.yaml", valuesChart.PodDisruptionBudget.MaxUnavailable, managerPDBMax)
+	}
+	pdbTemplate, err := os.ReadFile(filepath.Join(chartDir(t), "templates", "pdb.yaml"))
+	if err != nil {
+		t.Fatalf("failed to read templates/pdb.yaml: %v", err)
+	}
+	if !strings.Contains(string(pdbTemplate), ".Values.podDisruptionBudget.enabled") {
+		t.Error("templates/pdb.yaml must be gated by .Values.podDisruptionBudget.enabled")
+	}
 }
 
 // kustomizeAvailable reports whether a kubectl new enough to embed kustomize
@@ -245,12 +448,20 @@ func kustomizeAvailable(t *testing.T) bool {
 	if err != nil {
 		return false
 	}
-	minorMatch := regexp.MustCompile(`Minor:\s*"?(\d+)`).FindSubmatch(out)
-	if len(minorMatch) < 2 {
-		return false
-	}
-	minor, err := strconv.Atoi(string(minorMatch[1]))
-	if err != nil {
+	var minor int
+	if minorMatch := regexp.MustCompile(`Minor:\s*"?(\d+)`).FindSubmatch(out); len(minorMatch) >= 2 {
+		// Older kubectl output: "Client Version: version.Info{Major:"1", Minor:"19", ...}".
+		minor, err = strconv.Atoi(string(minorMatch[1]))
+		if err != nil {
+			return false
+		}
+	} else if versionMatch := regexp.MustCompile(`Client Version:\s*v?(\d+)\.(\d+)`).FindSubmatch(out); len(versionMatch) >= 3 {
+		// Newer kubectl output: "Client Version: v1.37.0".
+		minor, err = strconv.Atoi(string(versionMatch[2]))
+		if err != nil {
+			return false
+		}
+	} else {
 		return false
 	}
 	return minor >= 21
@@ -270,10 +481,20 @@ func TestRenderedDeployPathsSecurityParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("kubectl kustomize config/default failed: %v\n%s", err, out)
 	}
-	kustomizeSecurity := securityFromDeployment(t, findDeploymentDoc(t, renderedDocs(t, out)))
+	kustomizeDocs := renderedDocs(t, out)
+	kustomizeDeployment := findDeploymentDoc(t, kustomizeDocs)
+	kustomizeSecurity := securityFromDeployment(t, kustomizeDeployment)
 
 	helmDocs := renderedDocs(t, renderChart(t))
-	helmSecurity := securityFromDeployment(t, findDeploymentDoc(t, helmDocs))
+	helmDeployment := findDeploymentDoc(t, helmDocs)
+	helmSecurity := securityFromDeployment(t, helmDeployment)
 
 	assertDeploySecurityParity(t, "config/default (kustomize)", "helm-chart/ssr-operator (helm)", kustomizeSecurity, helmSecurity)
+
+	kustomizePDB := findPDBDoc(t, kustomizeDocs)
+	helmPDB := findPDBDoc(t, helmDocs)
+	assertPDBSelectsDeployment(t, "config/default (kustomize)", kustomizePDB, kustomizeDeployment)
+	assertPDBSelectsDeployment(t, "helm-chart/ssr-operator (helm)", helmPDB, helmDeployment)
+	assertSpreadSelectsDeployment(t, "config/default (kustomize)", kustomizeDeployment)
+	assertSpreadSelectsDeployment(t, "helm-chart/ssr-operator (helm)", helmDeployment)
 }
