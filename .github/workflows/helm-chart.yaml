@@ -68,7 +68,7 @@ jobs:
         run: |
           set -euo pipefail
           helm template ssr-operator ./helm-chart/ssr-operator > /tmp/rendered-chart.yaml
-          image=$(awk '/^[[:space:]]+image:/ {gsub(/"/, "", $2); print $2; exit}' /tmp/rendered-chart.yaml)
+          image=$(grep -Em1 '^[[:space:]]*image:' /tmp/rendered-chart.yaml | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/"//g')
           echo "Rendered chart image: $image"
           test -n "$image"
           case "$image" in
@@ -80,7 +80,7 @@ jobs:
             latest|"") echo "chart must not reference a mutable/empty tag (got '$tag')" >&2; exit 1 ;;
           esac
           grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' <<< "$tag"
-          app_version=$(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2}' helm-chart/ssr-operator/Chart.yaml)
+          app_version=$(grep -Em1 '^appVersion:' helm-chart/ssr-operator/Chart.yaml | sed -E 's/^appVersion:[[:space:]]*//; s/"//g')
           test "$tag" = "$app_version"
 
       - name: Create kind cluster
@@ -134,7 +134,8 @@ jobs:
         run: |
           set -euo pipefail
           image=$(helm template ssr-operator ./helm-chart/ssr-operator \
-            | awk '/^[[:space:]]+image:/ {gsub(/"/, "", $2); print $2; exit}')
+            | grep -Em1 '^[[:space:]]*image:' \
+            | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/"//g')
           echo "Verifying published image: $image"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null
           # A chart must never publish before the exact image tag it
