@@ -149,8 +149,9 @@ func TestKafkaBrokerCountLegacyUnstructuredReplicas(t *testing.T) {
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(inst, raw).Build()
 	r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
-	if got := r.kafkaBrokerCount(context.Background(), inst, "kafka-cluster", logr.Logger{}); got != 2 {
-		t.Fatalf("expected legacy spec.kafka.replicas=2 to be read, got %d", got)
+	got, known, err := r.kafkaBrokerCount(context.Background(), inst, "kafka-cluster", logr.Logger{})
+	if err != nil || !known || got != 2 {
+		t.Fatalf("expected legacy spec.kafka.replicas=2 to be read, got count=%d known=%v err=%v", got, known, err)
 	}
 }
 

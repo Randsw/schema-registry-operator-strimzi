@@ -326,7 +326,9 @@ func TestOrdinalDeploymentDriftUpdateAndSelectorRecreate(t *testing.T) {
 			t.Fatalf("initial reconcile %d failed: %v", i+1, err)
 		}
 	}
-	// Image change updates both ordinal Deployments without creating new ones.
+	// Image change updates only the first ordinal Deployment per pass; the
+	// next ordinal waits until ordinal 0's current generation is updated and
+	// ready.
 	current := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
 	if err := f.client.Get(ctx, req.NamespacedName, current); err != nil {
 		t.Fatalf("failed to get CR: %v", err)
@@ -338,14 +340,36 @@ func TestOrdinalDeploymentDriftUpdateAndSelectorRecreate(t *testing.T) {
 	if _, err := f.r.Reconcile(ctx, req); err != nil {
 		t.Fatalf("image-change reconcile failed: %v", err)
 	}
-	for i := 0; i < 2; i++ {
-		dep := &apps.Deployment{}
-		if err := f.client.Get(ctx, types.NamespacedName{Name: ordinalResourceName(f.inst, i), Namespace: f.inst.Namespace}, dep); err != nil {
-			t.Fatalf("failed to get ordinal %d Deployment: %v", i, err)
-		}
-		if dep.Spec.Template.Spec.Containers[0].Image != "confluentinc/cp-schema-registry:8.5.0" {
-			t.Errorf("ordinal %d image not updated: %q", i, dep.Spec.Template.Spec.Containers[0].Image)
-		}
+	dep0 := &apps.Deployment{}
+	if err := f.client.Get(ctx, types.NamespacedName{Name: ordinalResourceName(f.inst, 0), Namespace: f.inst.Namespace}, dep0); err != nil {
+		t.Fatalf("failed to get ordinal 0 Deployment: %v", err)
+	}
+	if dep0.Spec.Template.Spec.Containers[0].Image != "confluentinc/cp-schema-registry:8.5.0" {
+		t.Errorf("ordinal 0 image not updated: %q", dep0.Spec.Template.Spec.Containers[0].Image)
+	}
+	dep1 := &apps.Deployment{}
+	if err := f.client.Get(ctx, types.NamespacedName{Name: ordinalResourceName(f.inst, 1), Namespace: f.inst.Namespace}, dep1); err != nil {
+		t.Fatalf("failed to get ordinal 1 Deployment: %v", err)
+	}
+	if dep1.Spec.Template.Spec.Containers[0].Image != "confluentinc/cp-schema-registry:8.4.1" {
+		t.Errorf("ordinal 1 image must not roll before ordinal 0 is ready, got %q", dep1.Spec.Template.Spec.Containers[0].Image)
+	}
+	// Mark ordinal 0's current generation complete; the next pass advances
+	// ordinal 1.
+	dep0.Status.ObservedGeneration = dep0.Generation
+	dep0.Status.UpdatedReplicas = 1
+	dep0.Status.ReadyReplicas = 1
+	if err := f.client.Status().Update(ctx, dep0); err != nil {
+		t.Fatalf("failed to mark ordinal 0 ready: %v", err)
+	}
+	if _, err := f.r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("second image-change reconcile failed: %v", err)
+	}
+	if err := f.client.Get(ctx, types.NamespacedName{Name: ordinalResourceName(f.inst, 1), Namespace: f.inst.Namespace}, dep1); err != nil {
+		t.Fatalf("failed to get ordinal 1 Deployment: %v", err)
+	}
+	if dep1.Spec.Template.Spec.Containers[0].Image != "confluentinc/cp-schema-registry:8.5.0" {
+		t.Errorf("ordinal 1 image not updated after ordinal 0 ready: %q", dep1.Spec.Template.Spec.Containers[0].Image)
 	}
 
 	// Selector mismatch triggers delete-and-recreate of the ordinal Deployment.

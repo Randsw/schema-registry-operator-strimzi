@@ -62,7 +62,7 @@ func TestReconcileTerminalInvalidStorageTopic(t *testing.T) {
 	partitions := int32(3)
 	replicas := int32(3)
 	topic := &kafka.KafkaTopic{
-		ObjectMeta: metav1.ObjectMeta{Name: "registry-schemas", Namespace: inst.Namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: "registry-schemas", Namespace: inst.Namespace, Labels: map[string]string{strimziClusterLabel: "kafka-cluster"}},
 		Spec: &kafka.KafkaTopicSpec{
 			Partitions: &partitions,
 			Replicas:   &replicas,
@@ -181,13 +181,14 @@ func TestValidateManagedStorageTopic(t *testing.T) {
 	_ = kafka.AddToScheme(scheme)
 
 	inst := newTestInstance()
+	inst.Labels = map[string]string{strimziClusterLabel: "kafka-cluster"}
 	inst.Spec.KafkastoreTopic = "registry-schemas"
 	replication := int32(3)
 	inst.Spec.KafkastoreTopicReplicationFactor = &replication
 
 	topic := func(partitions int32, replicas int32, config kafka.MapStringObject) *kafka.KafkaTopic {
 		return &kafka.KafkaTopic{
-			ObjectMeta: metav1.ObjectMeta{Name: "registry-schemas", Namespace: inst.Namespace},
+			ObjectMeta: metav1.ObjectMeta{Name: "registry-schemas", Namespace: inst.Namespace, Labels: map[string]string{strimziClusterLabel: "kafka-cluster"}},
 			Spec: &kafka.KafkaTopicSpec{
 				Partitions: &partitions,
 				Replicas:   &replicas,
@@ -241,7 +242,7 @@ func TestValidateManagedStorageTopic(t *testing.T) {
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(objects...).Build()
 			r := &StrimziSchemaRegistryReconciler{Client: c, Scheme: scheme}
-			err := r.validateManagedStorageTopic(context.Background(), inst)
+			err := r.validateManagedStorageTopic(context.Background(), inst, "kafka-cluster")
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("expected a valid topic, got %v", err)

@@ -215,21 +215,25 @@ func TestMapKafkaTopicToRequests(t *testing.T) {
 	explicit := newTestInstance()
 	explicit.Name = "sr-explicit"
 	explicit.Namespace = "default"
+	explicit.Labels = map[string]string{strimziClusterLabel: "kafka-cluster"}
 	explicit.Spec.KafkastoreTopic = "sr-schemas"
 
 	defaulted := newTestInstance()
 	defaulted.Name = "sr-default"
 	defaulted.Namespace = "default"
+	defaulted.Labels = map[string]string{strimziClusterLabel: "kafka-cluster"}
 	defaulted.Spec.KafkastoreTopic = ""
 
 	unrelated := newTestInstance()
 	unrelated.Name = "sr-unrelated"
 	unrelated.Namespace = "default"
+	unrelated.Labels = map[string]string{strimziClusterLabel: "kafka-cluster"}
 	unrelated.Spec.KafkastoreTopic = "other-topic"
 
 	otherNamespace := newTestInstance()
 	otherNamespace.Name = "sr-other-namespace"
 	otherNamespace.Namespace = "other-ns"
+	otherNamespace.Labels = map[string]string{strimziClusterLabel: "kafka-cluster"}
 	otherNamespace.Spec.KafkastoreTopic = "sr-schemas"
 
 	reconciler := &StrimziSchemaRegistryReconciler{
@@ -240,7 +244,7 @@ func TestMapKafkaTopicToRequests(t *testing.T) {
 	ctx := context.Background()
 
 	topic := func(namespace, name string) *kafka.KafkaTopic {
-		return &kafka.KafkaTopic{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+		return &kafka.KafkaTopic{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{strimziClusterLabel: "kafka-cluster"}}}
 	}
 
 	t.Run("explicit storage topic enqueues its CR only", func(t *testing.T) {

@@ -9,8 +9,10 @@ import (
 	"github.com/go-logr/logr"
 	strimziregistryoperatorv1beta1 "github.com/randsw/schema-registry-operator-strimzi/api/v1beta1"
 	apps "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
@@ -68,13 +70,44 @@ func (r *StrimziSchemaRegistryReconciler) convergeOrdinalWorkload(
 			return nil, 0, res, true, err
 		}
 		r.emitConfigOverriddenEvents(instance, overridden)
-		dep, _, depChanged, err := r.reconcileOrdinalDeployment(ctx, effectiveInstance, i, desired, logger)
+
+		// Serialize existing ordinal rollouts: one ordinal Deployment is
+		// patched at a time and the next waits until the previous ordinal's
+		// current generation reports UpdatedReplicas=desired and
+		// ReadyReplicas=desired. Missing ordinals may still be created in
+		// parallel during initial scale-up.
+		if i > 0 {
+			existing := &apps.Deployment{}
+			err := r.Get(ctx, types.NamespacedName{Name: desired.Name, Namespace: desired.Namespace}, existing)
+			if err == nil {
+				ready, readyErr := r.ordinalRolloutReadyForChange(ctx, effectiveInstance, i, logger)
+				if readyErr != nil {
+					res, err := r.reconcileFailure(ctx, instance, origStatus, logger, readyErr)
+					return nil, 0, res, true, err
+				}
+				if !ready {
+					deps = append(deps, existing)
+					continue
+				}
+			} else if !errors.IsNotFound(err) {
+				res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+				return nil, 0, res, true, err
+			}
+		}
+
+		dep, created, depChanged, err := r.reconcileOrdinalDeployment(ctx, effectiveInstance, i, desired, logger)
 		if err != nil {
 			res, err := r.reconcileFailure(ctx, instance, origStatus, logger, err)
 			return nil, 0, res, true, err
 		}
 		resourcesChanged = resourcesChanged || depChanged
 		deps = append(deps, dep)
+		if depChanged && !created {
+			// A spec/rollout update of an existing ordinal was applied:
+			// requeue without touching later ordinals until this
+			// deployment's rollout generation is ready.
+			break
+		}
 	}
 
 	if resourcesChanged {
