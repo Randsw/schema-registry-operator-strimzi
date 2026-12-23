@@ -9,4 +9,4 @@ images:
   # immutable release tag matching Chart.yaml appVersion. Release automation
   # (see .releaserc.yaml) updates newTag on every stable release.
   newName: ghcr.io/randsw/strimzi-schema-registry-operator
-  newTag: 1.26.1
+  newTag: 1.26.2

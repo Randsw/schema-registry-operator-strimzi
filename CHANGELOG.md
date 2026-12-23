@@ -1,3 +1,9 @@
+## [1.26.2](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.26.1...1.26.2) (2026-12-23)
+
+### 🛠 Fixes
+
+* phase 2 reconciliation, REST, and watch reliability ([#407](https://github.com/Randsw/schema-registry-operator-strimzi/issues/407)) ([d82b5d2](https://github.com/Randsw/schema-registry-operator-strimzi/commit/d82b5d2a82ddbc5bb611289a73dc82dab05476da))
+
 ## [1.26.1](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.26.0...1.26.1) (2026-12-23)
 
 ### 🦊 CI/CD
