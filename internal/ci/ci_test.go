@@ -652,3 +652,234 @@ func TestWorkflowRunsEnvtestFloorLane(t *testing.T) {
 		}
 	}
 }
+
+// containsString reports whether list contains value.
+func containsString(list []string, value string) bool {
+	for _, item := range list {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}
+
+// TestPublicationJobsRequireEveryQualityGate guards the publication
+// contract: image and release jobs must explicitly depend on every
+// unconditional quality lane (Lint, Test, Race, Stress, EnvtestFloor,
+// KustomizeInstall) and require success, while only intentionally gated E2E
+// lanes may be skipped on non-release branch pushes.
+func TestPublicationJobsRequireEveryQualityGate(t *testing.T) {
+	wf := loadWorkflow(t, "test-release.yaml")
+
+	unconditional := []string{"Lint", "Test", "Race", "Stress", "EnvtestFloor", "KustomizeInstall"}
+	gated := []string{"e2e_gate", "E2E", "E2ECertManager", "E2ECompat", "E2EOrdering", "E2ENetworkPolicy", "NamespaceScoped"}
+
+	for _, name := range []string{"Deploy", "Semantic-Release"} {
+		job, ok := wf.Jobs[name]
+		if !ok {
+			t.Fatalf("%s job missing from test-release.yaml", name)
+		}
+		for _, need := range append(append([]string{}, unconditional...), gated...) {
+			if !containsString(job.Needs, need) {
+				t.Errorf("%s job must need %s so its failure blocks publication/release", name, need)
+			}
+		}
+		for _, need := range unconditional {
+			if !strings.Contains(job.If, "needs."+need+".result == 'success'") {
+				t.Errorf("%s if expression must require needs.%s.result == 'success'", name, need)
+			}
+		}
+		for _, need := range []string{"E2E", "E2ECertManager", "E2ECompat", "E2EOrdering", "E2ENetworkPolicy"} {
+			if !strings.Contains(job.If, "needs."+need+".result") {
+				t.Errorf("%s if expression must explicitly gate on needs.%s.result", name, need)
+			}
+		}
+	}
+
+	deploy := wf.Jobs["Deploy"]
+	for _, need := range []string{"E2E", "E2ECertManager", "E2ECompat", "E2EOrdering", "E2ENetworkPolicy", "NamespaceScoped"} {
+		if !strings.Contains(deploy.If, "needs."+need+".result == 'skipped'") {
+			t.Errorf("Deploy if expression must allow a skipped %s on non-release branch pushes", need)
+		}
+	}
+
+	release := wf.Jobs["Semantic-Release"]
+	for _, need := range []string{"E2E", "E2ECertManager", "E2ECompat", "E2EOrdering", "E2ENetworkPolicy", "NamespaceScoped"} {
+		if !strings.Contains(release.If, "needs."+need+".result == 'success'") {
+			t.Errorf("Semantic-Release if expression must require needs.%s.result == 'success' (strict E2E gate)", need)
+		}
+		if strings.Contains(release.If, "needs."+need+".result == 'skipped'") {
+			t.Errorf("Semantic-Release must not allow a skipped %s", need)
+		}
+	}
+}
+
+// TestWorkflowPathFiltersIncludeHackScripts guards the coverage/quality
+// script trigger contract: hack/** contains coverage gates and audit
+// helpers, so changing only those files must still trigger CI.
+func TestWorkflowPathFiltersIncludeHackScripts(t *testing.T) {
+	triggers := loadWorkflowTriggers(t, "test-release.yaml")
+	for _, filter := range []struct {
+		event string
+		paths []string
+	}{
+		{"push", triggers.Push.Paths},
+		{"pull_request", triggers.PullRequest.Paths},
+	} {
+		if !containsString(filter.paths, "hack/**") {
+			t.Errorf("test-release.yaml %s paths filter is missing hack/**; script-only changes would bypass CI", filter.event)
+		}
+	}
+}
+
+// workflowPermissions is the subset of workflow YAML needed to assert that
+// write tokens are scoped to publication jobs only.
+type workflowPermissions struct {
+	Permissions map[string]string `json:"permissions"`
+	Jobs        map[string]struct {
+		Permissions map[string]string `json:"permissions"`
+	} `json:"jobs"`
+}
+
+func loadWorkflowPermissions(t *testing.T, name string) workflowPermissions {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", name))
+	if err != nil {
+		t.Fatalf("failed to read workflow %s: %v", name, err)
+	}
+	var wf workflowPermissions
+	if err := sigsyaml.Unmarshal(data, &wf); err != nil {
+		t.Fatalf("failed to parse workflow %s: %v", name, err)
+	}
+	return wf
+}
+
+func assertReadOnlyTopPermissions(t *testing.T, name string, wf workflowPermissions) {
+	t.Helper()
+	for scope, level := range wf.Permissions {
+		if level == "write" {
+			t.Errorf("%s top-level permissions grant %s: write; write permissions must be scoped to publication jobs", name, scope)
+		}
+	}
+}
+
+// TestWorkflowWritePermissionsScopedToPublicationJobs guards least-privilege
+// workflow tokens: default permissions are read-only and only jobs that
+// publish images, charts, or releases request write.
+func TestWorkflowWritePermissionsScopedToPublicationJobs(t *testing.T) {
+	testRelease := loadWorkflowPermissions(t, "test-release.yaml")
+	assertReadOnlyTopPermissions(t, "test-release.yaml", testRelease)
+	checks := []struct {
+		workflow workflowPermissions
+		job      string
+		scope    string
+	}{
+		{testRelease, "Deploy", "packages"},
+		{testRelease, "Semantic-Release", "contents"},
+	}
+	for _, check := range checks {
+		job, ok := check.workflow.Jobs[check.job]
+		if !ok {
+			t.Fatalf("job %s missing", check.job)
+		}
+		if job.Permissions[check.scope] != "write" {
+			t.Errorf("job %s must request %s: write for publication", check.job, check.scope)
+		}
+	}
+
+	build := loadWorkflowPermissions(t, "build.yaml")
+	assertReadOnlyTopPermissions(t, "build.yaml", build)
+	if build.Jobs["Deploy"].Permissions["packages"] != "write" {
+		t.Error("build.yaml Deploy job must request packages: write")
+	}
+	if build.Jobs["Release"].Permissions["contents"] != "write" {
+		t.Error("build.yaml Release job must request contents: write")
+	}
+
+	helm := loadWorkflowPermissions(t, "helm-chart.yaml")
+	assertReadOnlyTopPermissions(t, "helm-chart.yaml", helm)
+	if helm.Jobs["Release"].Permissions["contents"] != "write" {
+		t.Error("helm-chart.yaml Release job must request contents: write")
+	}
+	for jobName, job := range helm.Jobs {
+		if jobName != "Release" && job.Permissions["contents"] == "write" {
+			t.Errorf("helm-chart.yaml job %s must not request contents: write", jobName)
+		}
+	}
+}
+
+// TestBuildWorkflowStampsAndVerifiesReleaseVersion guards release binary
+// identification: the tag-triggered image build must pass the normalized
+// release version into the Docker build and verify the published image
+// reports it, so published binaries never silently report "dev".
+func TestBuildWorkflowStampsAndVerifiesReleaseVersion(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "build.yaml"))
+	if err != nil {
+		t.Fatalf("failed to read build.yaml: %v", err)
+	}
+	text := string(data)
+	for _, want := range []string{
+		"build-args:",
+		"VERSION=${{ steps.meta.outputs.version }}",
+		"Verify published image reports release version",
+		"/manager --version",
+		"EXPECTED_VERSION: ${{ steps.meta.outputs.version }}",
+		"test \"$got\" = \"$EXPECTED_VERSION\"",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("build.yaml is missing release version assertion/contract %q", want)
+		}
+	}
+
+	dockerfile, err := os.ReadFile(filepath.Join(repoRoot(t), "Dockerfile"))
+	if err != nil {
+		t.Fatalf("failed to read Dockerfile: %v", err)
+	}
+	df := string(dockerfile)
+	for _, want := range []string{"ARG VERSION=", "-X main.version=${VERSION}"} {
+		if !strings.Contains(df, want) {
+			t.Errorf("Dockerfile is missing version stamping contract %q", want)
+		}
+	}
+}
+
+// TestHelmChartWorkflowVerifiesImageBeforePublishing guards chart/image
+// ordering: Chart.yaml-only changes must trigger lint/render/install checks,
+// the render check must assert an immutable GHCR image reference, and chart
+// publication must verify the exact referenced image exists first.
+func TestHelmChartWorkflowVerifiesImageBeforePublishing(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "helm-chart.yaml"))
+	if err != nil {
+		t.Fatalf("failed to read helm-chart.yaml: %v", err)
+	}
+	text := string(data)
+	if strings.Contains(text, "!helm-chart/ssr-operator/Chart.yaml") {
+		t.Error("helm-chart.yaml must not exclude Chart.yaml from the changed-file filter; Chart.yaml-only changes must still lint/render/install")
+	}
+	for _, want := range []string{
+		"Render chart and verify immutable image reference",
+		"ghcr.io/randsw/strimzi-schema-registry-operator",
+		"app_version",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("helm-chart.yaml is missing chart rendering/image-reference check %q", want)
+		}
+	}
+
+	verifyIdx := strings.Index(text, "Verify exact operator image referenced by chart exists")
+	releaseIdx := strings.Index(text, "uses: helm/chart-releaser-action")
+	if verifyIdx < 0 {
+		t.Fatal("helm-chart.yaml Release job must verify the referenced image exists")
+	}
+	if releaseIdx < 0 {
+		t.Fatal("helm-chart.yaml Release job is missing helm/chart-releaser-action")
+	}
+	if verifyIdx > releaseIdx {
+		t.Error("helm-chart.yaml must verify the exact operator image exists before running chart-releaser")
+	}
+	for _, want := range []string{"docker manifest inspect", "for attempt in", "exit 1"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("helm-chart.yaml image verification must retry and fail publication when image missing (missing %q)", want)
+		}
+	}
+}

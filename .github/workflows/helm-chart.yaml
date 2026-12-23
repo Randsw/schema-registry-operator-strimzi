@@ -26,7 +26,7 @@ on:
       - 'helm-chart/ssr-operator/**/*.yaml'
       - 'helm-chart/ssr-operator/**/*.tpl'
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -58,11 +58,30 @@ jobs:
           files_yaml: |
             helm:
               - helm-chart/ssr-operator/**/*.{yaml,tpl}
-              - '!helm-chart/ssr-operator/Chart.yaml'
 
       - name: Run chart-testing (lint)
         run: ct lint --config ct.yaml --all
         if: steps.changed-files-helm-chart.outputs.helm_any_changed == 'true'
+
+      - name: Render chart and verify immutable image reference
+        if: steps.changed-files-helm-chart.outputs.helm_any_changed == 'true'
+        run: |
+          set -euo pipefail
+          helm template ssr-operator ./helm-chart/ssr-operator > /tmp/rendered-chart.yaml
+          image=$(awk '/^[[:space:]]+image:/ {gsub(/"/, "", $2); print $2; exit}' /tmp/rendered-chart.yaml)
+          echo "Rendered chart image: $image"
+          test -n "$image"
+          case "$image" in
+            ghcr.io/randsw/strimzi-schema-registry-operator:*) ;;
+            *) echo "chart must reference the published GHCR repository" >&2; exit 1 ;;
+          esac
+          tag="${image##*:}"
+          case "$tag" in
+            latest|"") echo "chart must not reference a mutable/empty tag (got '$tag')" >&2; exit 1 ;;
+          esac
+          grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' <<< "$tag"
+          app_version=$(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2}' helm-chart/ssr-operator/Chart.yaml)
+          test "$tag" = "$app_version"
 
       - name: Create kind cluster
         uses: helm/kind-action@v1.15.2
@@ -86,6 +105,8 @@ jobs:
   Release:
     runs-on: ubuntu-latest
     needs: Lint-test
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -103,9 +124,32 @@ jobs:
           files_yaml: |
             helm:
               - helm-chart/ssr-operator/**/*.{yaml,tpl}
-              - '!helm-chart/ssr-operator/Chart.yaml'
             chart_version:
               - 'helm-chart/ssr-operator/Chart.yaml'
+
+      - name: Verify exact operator image referenced by chart exists
+        if: steps.changed-files-helm-chart.outputs.chart_version_any_changed == 'true' && github.ref == 'refs/heads/main'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image=$(helm template ssr-operator ./helm-chart/ssr-operator \
+            | awk '/^[[:space:]]+image:/ {gsub(/"/, "", $2); print $2; exit}')
+          echo "Verifying published image: $image"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null
+          # A chart must never publish before the exact image tag it
+          # references exists in GHCR. The image build may still be running
+          # after the release commit/tag push, so retry for a bounded period.
+          for attempt in $(seq 1 30); do
+            if docker manifest inspect "$image" >/dev/null 2>&1; then
+              echo "verified image exists: $image"
+              exit 0
+            fi
+            echo "image $image not present yet (attempt $attempt/30); waiting..."
+            sleep 20
+          done
+          echo "referenced image did not appear after retries: $image" >&2
+          exit 1
 
       - name: Configure Git
         run: |
