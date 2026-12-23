@@ -1,3 +1,21 @@
+## [1.26.1](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.26.0...1.26.1) (2026-12-23)
+
+### 🦊 CI/CD
+
+* **deps:** bump github.com/onsi/ginkgo/v2 from 2.37.0 to 2.39.0 ([#402](https://github.com/Randsw/schema-registry-operator-strimzi/issues/402)) ([c926830](https://github.com/Randsw/schema-registry-operator-strimzi/commit/c9268309a7a8c22f7d01edd03985c3ae8c1aefb0))
+* **deps:** bump github.com/onsi/ginkgo/v2 from 2.39.0 to 2.39.1 ([#403](https://github.com/Randsw/schema-registry-operator-strimzi/issues/403)) ([a198251](https://github.com/Randsw/schema-registry-operator-strimzi/commit/a1982511aa2f8d77e2d7e5f2c8d5fbc02ea4af52))
+* **deps:** bump github.com/onsi/gomega from 1.45.0 to 1.47.0 ([#401](https://github.com/Randsw/schema-registry-operator-strimzi/issues/401)) ([6db6dea](https://github.com/Randsw/schema-registry-operator-strimzi/commit/6db6dea6e0ecf1253e554a2f5f954ae37082900c))
+* **deps:** bump github.com/onsi/gomega from 1.47.0 to 1.47.1 ([#404](https://github.com/Randsw/schema-registry-operator-strimzi/issues/404)) ([3a08450](https://github.com/Randsw/schema-registry-operator-strimzi/commit/3a084504e6503bcbfb0632776b53e87a3c0ef9a9))
+* verify the Kubernetes 1.32 envtest support floor ([#394](https://github.com/Randsw/schema-registry-operator-strimzi/issues/394)) ([2eb46f1](https://github.com/Randsw/schema-registry-operator-strimzi/commit/2eb46f161add556e067ca9505ab4307701608810))
+
+### 🛠 Fixes
+
+* phase 1 availability and storage correctness ([#406](https://github.com/Randsw/schema-registry-operator-strimzi/issues/406)) ([23f8346](https://github.com/Randsw/schema-registry-operator-strimzi/commit/23f83466fb233833bc1515300948c8f475d9acf2))
+
+### Other
+
+* phase 0 installation and publication integrity ([#405](https://github.com/Randsw/schema-registry-operator-strimzi/issues/405)) ([b6115b1](https://github.com/Randsw/schema-registry-operator-strimzi/commit/b6115b15503bc0ca0060839bae53d42b1d117c15))
+
 ## [1.26.0](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.25.2...1.26.0) (2026-12-20)
 
 ### 🚀 Features
