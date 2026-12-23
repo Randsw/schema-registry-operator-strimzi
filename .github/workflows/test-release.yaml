@@ -612,7 +612,7 @@ jobs:
         id: rendered
         run: |
           kubectl kustomize config/default > /tmp/install.yaml
-          image=$(grep -Em1 '^[[:space:]]*image:' /tmp/install.yaml | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/"//g')
+          image=$(grep -Em1 '^[[:space:]]*image:[[:space:]]+[^[:space:]]' /tmp/install.yaml | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/"//g')
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "Rendered image: $image"
           test -n "$image"

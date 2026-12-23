@@ -68,7 +68,7 @@ jobs:
         run: |
           set -euo pipefail
           helm template ssr-operator ./helm-chart/ssr-operator > /tmp/rendered-chart.yaml
-          image=$(grep -Em1 '^[[:space:]]*image:' /tmp/rendered-chart.yaml | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/"//g')
+          image=$(grep -Em1 '^[[:space:]]*image:[[:space:]]+[^[:space:]]' /tmp/rendered-chart.yaml | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/"//g')
           echo "Rendered chart image: $image"
           test -n "$image"
           case "$image" in
@@ -134,7 +134,7 @@ jobs:
         run: |
           set -euo pipefail
           image=$(helm template ssr-operator ./helm-chart/ssr-operator \
-            | grep -Em1 '^[[:space:]]*image:' \
+            | grep -Em1 '^[[:space:]]*image:[[:space:]]+[^[:space:]]' \
             | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/"//g')
           echo "Verifying published image: $image"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null
