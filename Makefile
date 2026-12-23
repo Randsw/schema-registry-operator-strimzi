@@ -49,8 +49,12 @@ endif
 # Set the Operator SDK version to use. By default, what is installed on the system is used.
 # This is useful for CI or a project to utilize a specific version of the operator-sdk toolkit.
 OPERATOR_SDK_VERSION ?= v1.42.3
-# Image URL to use all building/pushing image targets
-IMG ?= controller:latest
+# Image URL to use all building/pushing image targets. The default matches the
+# immutable release tag in Chart.yaml and config/manager/kustomization.yaml so
+# `make deploy`/`make build-installer` never fall back to a mutable local
+# `controller:latest` reference. Override IMG to deploy a different build.
+APP_VERSION ?= $(shell awk '/^appVersion:/ {gsub(/"/, "", $$2); print $$2}' helm-chart/ssr-operator/Chart.yaml)
+IMG ?= ghcr.io/randsw/strimzi-schema-registry-operator:$(APP_VERSION)
 # ENVTEST_K8S_VERSION refers to the version of kubebuilder assets to be downloaded by envtest binary.
 ENVTEST_K8S_VERSION = 1.37.0
 # ENVTEST_FLOOR_K8S_VERSION is the oldest Kubernetes API server in the
