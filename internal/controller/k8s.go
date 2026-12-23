@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -1155,12 +1156,13 @@ func (r *StrimziSchemaRegistryReconciler) kafkaBrokerCount(
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	clusterName string,
 	logger logr.Logger,
-) int32 {
+) (int32, bool, error) {
 	pools := &kafka.KafkaNodePoolList{}
-	if err := r.List(ctx, pools,
+	err := r.List(ctx, pools,
 		client.InNamespace(instance.Namespace),
 		client.MatchingLabels{strimziClusterLabel: clusterName},
-	); err == nil {
+	)
+	if err == nil {
 		var brokers int32
 		foundBrokerPool := false
 		for i := range pools.Items {
@@ -1180,21 +1182,34 @@ func (r *StrimziSchemaRegistryReconciler) kafkaBrokerCount(
 				brokers += pool.Spec.Replicas
 			}
 		}
-		if foundBrokerPool && brokers > 0 {
-			return brokers
+		if foundBrokerPool {
+			return brokers, true, nil
 		}
-	} else if !meta.IsNoMatchError(err) {
-		logger.V(1).Info("Unable to list KafkaNodePools to determine broker count", "Reason", err)
+		// The KafkaNodePool API is served but no broker pool exists yet. This
+		// is a modern cluster still being provisioned, not a legacy cluster
+		// whose broker count lives in the Kafka CR spec; report unknown rather
+		// than rendering a replication factor from zero.
+		return 0, false, nil
+	}
+	if !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+		logger.Info("Unable to list KafkaNodePools to determine broker count", "Reason", err)
+		return 0, false, err
 	}
 
+	// Legacy clusters predate KafkaNodePool: read spec.kafka.replicas from
+	// the unstructured Kafka CR.
 	raw := &unstructured.Unstructured{}
 	raw.SetGroupVersionKind(schema.GroupVersionKind{Group: "kafka.strimzi.io", Version: "v1", Kind: "Kafka"})
-	if err := r.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: instance.Namespace}, raw); err == nil {
-		if replicas, found, err := unstructured.NestedInt64(raw.Object, "spec", "kafka", "replicas"); err == nil && found && replicas > 0 {
-			return int32(replicas)
+	if err := r.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: instance.Namespace}, raw); err != nil {
+		if errors.IsNotFound(err) {
+			return 0, false, nil
 		}
+		return 0, false, err
 	}
-	return 0
+	if replicas, found, err := unstructured.NestedInt64(raw.Object, "spec", "kafka", "replicas"); err == nil && found && replicas > 0 {
+		return int32(replicas), true, nil
+	}
+	return 0, false, nil
 }
 
 // resolveTopicReplicationFactor validates an explicit
@@ -1209,8 +1224,11 @@ func (r *StrimziSchemaRegistryReconciler) resolveTopicReplicationFactor(
 	clusterName string,
 	logger logr.Logger,
 ) (*strimziregistryoperatorv1beta1.StrimziSchemaRegistry, error) {
-	brokers := r.kafkaBrokerCount(ctx, instance, clusterName, logger)
-	if brokers <= 0 {
+	brokers, known, err := r.kafkaBrokerCount(ctx, instance, clusterName, logger)
+	if err != nil {
+		return nil, err
+	}
+	if !known || brokers <= 0 {
 		return instance, nil
 	}
 	if factor := instance.Spec.KafkastoreTopicReplicationFactor; factor != nil {
@@ -1335,6 +1353,7 @@ func isStorageTopicConfigError(err error) bool {
 func (r *StrimziSchemaRegistryReconciler) validateManagedStorageTopic(
 	ctx context.Context,
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	selectedCluster string,
 ) error {
 	topicName := instance.Spec.KafkastoreTopic
 	if topicName == "" {
@@ -1349,6 +1368,10 @@ func (r *StrimziSchemaRegistryReconciler) validateManagedStorageTopic(
 			return nil
 		}
 		return fmt.Errorf("failed to get KafkaTopic %s/%s for storage preflight: %w", instance.Namespace, topicName, err)
+	}
+	if gotCluster := topic.Labels[strimziClusterLabel]; gotCluster != selectedCluster {
+		return newStorageTopicConfigError("KafkaTopic %s/%s belongs to Kafka cluster %q (label %s), not selected cluster %q; a same-name topic in another cluster cannot satisfy storage preflight",
+			instance.Namespace, topicName, gotCluster, strimziClusterLabel, selectedCluster)
 	}
 	if topic.Spec == nil {
 		return newDependencyNotReadyError("KafkaTopic %s/%s has no spec yet; waiting for Strimzi to reconcile the storage topic", instance.Namespace, topicName)

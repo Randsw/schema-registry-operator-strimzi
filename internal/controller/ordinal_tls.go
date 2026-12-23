@@ -27,6 +27,7 @@ func (r *StrimziSchemaRegistryReconciler) handleOrdinalTLSCertExpiry(
 	desiredCount := int(effectiveReplicas(instance))
 	var minRecheck time.Duration
 	requeue := false
+	rolled := false
 
 	for i := 0; i < desiredCount; i++ {
 		depName := ordinalResourceName(instance, i)
@@ -63,13 +64,28 @@ func (r *StrimziSchemaRegistryReconciler) handleOrdinalTLSCertExpiry(
 				r.Recorder.Eventf(instance, nil, v1.EventTypeNormal, "TLSSecretRecreated", "RecreateSecret",
 					"REST API TLS secret %s was deleted; recreated it and rolling ordinal Deployment %s", secretName, depName)
 			}
-			patched, err := r.rollDeploymentNamedForSecretData(ctx, instance, depName, logger,
-				tlsVersionKey, tlsContentHashKey, secretDataHash(newSecret), newSecret.ResourceVersion, "ordinal TLS secret recreation")
-			if err != nil {
-				return ctrl.Result{}, 0, err
-			}
-			if patched {
-				requeue = true
+			if depExists {
+				if rolled {
+					requeue = true
+				} else {
+					ready, err := r.ordinalRolloutReadyForChange(ctx, instance, i, logger)
+					if err != nil {
+						return ctrl.Result{}, 0, err
+					}
+					if ready {
+						patched, err := r.rollDeploymentNamedForSecretData(ctx, instance, depName, logger,
+							tlsVersionKey, tlsContentHashKey, secretDataHash(newSecret), newSecret.ResourceVersion, "ordinal TLS secret recreation")
+						if err != nil {
+							return ctrl.Result{}, 0, err
+						}
+						if patched {
+							requeue = true
+							rolled = true
+						}
+					} else {
+						requeue = true
+					}
+				}
 			}
 			continue
 		}
@@ -85,14 +101,21 @@ func (r *StrimziSchemaRegistryReconciler) handleOrdinalTLSCertExpiry(
 			return ctrl.Result{}, 0, err
 		}
 		if renewReason == "" {
-			if depExists {
-				patched, err := r.rollDeploymentNamedForSecretData(ctx, instance, depName, logger,
-					tlsVersionKey, tlsContentHashKey, secretDataHash(tlsSecret), tlsSecret.ResourceVersion, "ordinal REST API TLS secret")
+			if depExists && !rolled {
+				ready, err := r.ordinalRolloutReadyForChange(ctx, instance, i, logger)
 				if err != nil {
 					return ctrl.Result{}, 0, err
 				}
-				if patched {
-					requeue = true
+				if ready {
+					patched, err := r.rollDeploymentNamedForSecretData(ctx, instance, depName, logger,
+						tlsVersionKey, tlsContentHashKey, secretDataHash(tlsSecret), tlsSecret.ResourceVersion, "ordinal REST API TLS secret")
+					if err != nil {
+						return ctrl.Result{}, 0, err
+					}
+					if patched {
+						requeue = true
+						rolled = true
+					}
 				}
 			}
 			if recheck > 0 && (minRecheck == 0 || recheck < minRecheck) {
@@ -119,13 +142,26 @@ func (r *StrimziSchemaRegistryReconciler) handleOrdinalTLSCertExpiry(
 				"%s; renewed ordinal TLS secret %s and rolling Deployment %s", renewReason, secretName, depName)
 		}
 		if depExists {
-			patched, err := r.rollDeploymentNamedForSecretData(ctx, instance, depName, logger,
-				tlsVersionKey, tlsContentHashKey, secretDataHash(newSecret), newSecret.ResourceVersion, "ordinal REST API TLS certificate renewal")
-			if err != nil {
-				return ctrl.Result{}, 0, err
-			}
-			if patched {
+			if rolled {
 				requeue = true
+			} else {
+				ready, err := r.ordinalRolloutReadyForChange(ctx, instance, i, logger)
+				if err != nil {
+					return ctrl.Result{}, 0, err
+				}
+				if ready {
+					patched, err := r.rollDeploymentNamedForSecretData(ctx, instance, depName, logger,
+						tlsVersionKey, tlsContentHashKey, secretDataHash(newSecret), newSecret.ResourceVersion, "ordinal REST API TLS certificate renewal")
+					if err != nil {
+						return ctrl.Result{}, 0, err
+					}
+					if patched {
+						requeue = true
+						rolled = true
+					}
+				} else {
+					requeue = true
+				}
 			}
 		}
 	}
@@ -254,6 +290,15 @@ func (r *StrimziSchemaRegistryReconciler) handleOrdinalCertificateRotation(
 		if upToDate && (currentMount == "" || currentMount == expectedMount) {
 			continue
 		}
+		ready, err := r.ordinalRolloutReadyForChange(ctx, instance, i, logger)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !ready {
+			// An earlier ordinal is still rolling; defer this ordinal until
+			// the next reconcile after that rollout completes.
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
 		base := dep.DeepCopy()
 		if currentMount != "" && currentMount != expectedMount {
 			fixRestAPITLSMount(dep, expectedMount)
@@ -269,7 +314,9 @@ func (r *StrimziSchemaRegistryReconciler) handleOrdinalCertificateRotation(
 		monitoring.StrimziSchemaRegistrySecretRotationTotal.Inc()
 		logger.Info("Ordinal Deployment rolled after cert-manager TLS secret rotation",
 			"Deployment.Name", depName, "Secret.Name", userSecretName)
-		requeue = true
+		// Patch only one ordinal per reconcile; the next ordinal is rolled
+		// after this one's rollout generation is ready.
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	if requeue {
 		return ctrl.Result{RequeueAfter: time.Second}, nil
