@@ -28,7 +28,8 @@ func (r *StrimziSchemaRegistryReconciler) convergeOrdinalWorkload(
 
 	if handled, result, err := r.cleanupLegacySingleDeployment(ctx, instance, logger); handled || err != nil {
 		if err != nil {
-			return nil, 0, ctrl.Result{}, true, err
+			res, failureErr := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return nil, 0, res, true, failureErr
 		}
 		r.setProgressingStatus(ctx, instance, origStatus, logger, "Transitioning Schema Registry to per-ordinal HTTPS deployments")
 		r.updateInstanceCountMetric(ctx)
@@ -36,7 +37,8 @@ func (r *StrimziSchemaRegistryReconciler) convergeOrdinalWorkload(
 	}
 	if handled, result, err := r.ordinalScaleDown(ctx, instance, desiredCount, logger); handled || err != nil {
 		if err != nil {
-			return nil, 0, ctrl.Result{}, true, err
+			res, failureErr := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return nil, 0, res, true, failureErr
 		}
 		r.setProgressingStatus(ctx, instance, origStatus, logger, "Scaling down stale Schema Registry ordinal replica")
 		r.updateInstanceCountMetric(ctx)
@@ -154,7 +156,7 @@ func (r *StrimziSchemaRegistryReconciler) updateOrdinalStatus(
 	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
 	logger logr.Logger,
 	deps []*apps.Deployment,
-) (bool, error) {
+) (functionalStateOutcome, error) {
 	desiredTotal := effectiveReplicas(instance)
 	var readyTotal, replicasTotal, updatedTotal int32
 	allReady := true
@@ -211,7 +213,7 @@ func (r *StrimziSchemaRegistryReconciler) updateOrdinalStatus(
 	instance.Status.ReadyReplicas = readyTotal
 	instance.Status.OrdinalReplicas = ordinalStatuses
 
-	servingNeedsRecheck := false
+	servingOutcome := functionalStateOutcome{}
 	if pausedOrdinal != "" {
 		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
 			Type:               "Ready",
@@ -229,17 +231,13 @@ func (r *StrimziSchemaRegistryReconciler) updateOrdinalStatus(
 			Message:            fmt.Sprintf("Schema Registry is ready with %d replicas (%s)", readyTotal, strings.Join(parts, ", ")),
 			ObservedGeneration: instance.Generation,
 		})
-		servingNeedsRecheck = r.reconcileFunctionalState(ctx, instance, logger)
-		if servingNeedsRecheck {
-			message := "Schema Registry ordinal Deployments are ready but the REST serving check failed"
-			if serving := meta.FindStatusCondition(instance.Status.Conditions, "Serving"); serving != nil && serving.Message != "" {
-				message = serving.Message
-			}
+		servingOutcome = r.reconcileFunctionalState(ctx, instance, logger)
+		if servingOutcome.Failed {
 			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
 				Type:               "Ready",
 				Status:             metav1.ConditionFalse,
-				Reason:             "ServingNotReady",
-				Message:            message,
+				Reason:             servingOutcome.FailureReason,
+				Message:            servingOutcome.FailureMessage,
 				ObservedGeneration: instance.Generation,
 			})
 			instance.Status.Status = "NotReady"
@@ -267,7 +265,7 @@ func (r *StrimziSchemaRegistryReconciler) updateOrdinalStatus(
 	}
 	if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
 		logger.Error(err, "Failed to update CR Status")
-		return servingNeedsRecheck, err
+		return servingOutcome, err
 	}
-	return servingNeedsRecheck, nil
+	return servingOutcome, nil
 }

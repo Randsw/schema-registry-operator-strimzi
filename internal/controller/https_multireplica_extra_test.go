@@ -437,8 +437,8 @@ func TestOrdinalStatusPausedAndServingFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("updateOrdinalStatus serving failure failed: %v", err)
 	}
-	if !recheck {
-		t.Error("expected servingNeedsRecheck=true on REST serving failure")
+	if !recheck.Failed || recheck.RecheckAfter == 0 {
+		t.Errorf("expected failed serving outcome with recheck, got %+v", recheck)
 	}
 	if cond := findCondition(f.inst, "Ready"); cond == nil || cond.Reason != "ServingNotReady" {
 		t.Fatalf("expected ServingNotReady condition, got %+v", cond)

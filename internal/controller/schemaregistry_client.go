@@ -22,6 +22,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -41,6 +42,26 @@ import (
 // stays stale until an unrelated event arrives.
 const servingRecheckInterval = time.Minute
 
+// configurationRecheckInterval is how often a successful REST check is
+// repeated so out-of-band drift (for example a compatibility level changed
+// directly against the registry) is detected and repaired without a
+// Kubernetes event.
+const configurationRecheckInterval = 5 * time.Minute
+
+// functionalStateOutcome is the structured result of the REST readiness and
+// configuration check. Known=false means the check could not be performed
+// (for example REST mutual TLS or authenticated endpoints the client is not
+// configured for); such outcomes are surfaced as Unknown conditions and never
+// gate Ready.
+type functionalStateOutcome struct {
+	Failed         bool
+	FailureReason  string
+	FailureMessage string
+	// RecheckAfter is 0 when no further REST check is needed; otherwise the
+	// caller schedules a jittered requeue for failures or drift detection.
+	RecheckAfter time.Duration
+}
+
 // SchemaRegistryClient is the narrow REST surface the reconciler uses for
 // functional readiness and live configuration. It is injected (nil disables
 // the feature, exactly like KafkaWatchMapper) so unit tests can fake it and
@@ -49,6 +70,25 @@ type SchemaRegistryClient interface {
 	GetMode(ctx context.Context, baseURL string, tlsConf *tls.Config) (string, error)
 	GetConfig(ctx context.Context, baseURL string, tlsConf *tls.Config) (string, error)
 	PutConfig(ctx context.Context, baseURL string, level string, tlsConf *tls.Config) error
+}
+
+// schemaRegistryHTTPError carries the HTTP status so authentication failures
+// (401/403 from BASIC- or RBAC-protected registry endpoints) can be reported
+// as Unknown instead of marking a healthy service unready.
+type schemaRegistryHTTPError struct {
+	method string
+	path   string
+	status int
+	body   []byte
+}
+
+func (e *schemaRegistryHTTPError) Error() string {
+	return fmt.Sprintf("%s %s returned %d: %s", e.method, e.path, e.status, e.body)
+}
+
+func isSchemaRegistryAuthError(err error) bool {
+	var httpErr *schemaRegistryHTTPError
+	return errors.As(err, &httpErr) && (httpErr.status == http.StatusUnauthorized || httpErr.status == http.StatusForbidden)
 }
 
 // httpSchemaRegistryClient is the production client: a small JSON-over-HTTP
@@ -99,7 +139,7 @@ func (c *httpSchemaRegistryClient) GetMode(ctx context.Context, baseURL string, 
 		return "", err
 	}
 	if status != http.StatusOK {
-		return "", fmt.Errorf("GET /mode returned %d: %s", status, data)
+		return "", &schemaRegistryHTTPError{method: http.MethodGet, path: "/mode", status: status, body: data}
 	}
 	var result struct {
 		Mode string `json:"mode"`
@@ -116,7 +156,7 @@ func (c *httpSchemaRegistryClient) GetConfig(ctx context.Context, baseURL string
 		return "", err
 	}
 	if status != http.StatusOK {
-		return "", fmt.Errorf("GET /config returned %d: %s", status, data)
+		return "", &schemaRegistryHTTPError{method: http.MethodGet, path: "/config", status: status, body: data}
 	}
 	var result struct {
 		CompatibilityLevel string `json:"compatibilityLevel"`
@@ -134,7 +174,7 @@ func (c *httpSchemaRegistryClient) PutConfig(ctx context.Context, baseURL string
 		return err
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("PUT /config returned %d: %s", status, data)
+		return &schemaRegistryHTTPError{method: http.MethodPut, path: "/config", status: status, body: data}
 	}
 	return nil
 }
@@ -214,54 +254,67 @@ func (r *StrimziSchemaRegistryReconciler) schemaRegistryTLSConfig(
 	}, true
 }
 
-// reconcileFunctionalState adds the operator-side Serving condition and
-// converges the live compatibility level through the REST API. It is
-// best-effort: a registry that cannot be reached marks Serving=False and
-// reports that a recheck is needed (the caller then makes Ready reflect the
-// failed serving check), but it never fails reconciliation.
+// reconcileFunctionalState adds the operator-side Serving and Configured
+// conditions and converges the live compatibility level through the REST
+// API. It is best-effort: a registry that cannot be reached marks
+// Serving=False/Configured=False and requests a bounded recheck, unsupported
+// checks (mutual TLS, unauthenticated client against BASIC/RBAC endpoints)
+// mark the condition Unknown without gating Ready, and successful checks
+// schedule a periodic drift recheck.
 func (r *StrimziSchemaRegistryReconciler) reconcileFunctionalState(
 	ctx context.Context,
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	logger logr.Logger,
-) bool {
+) functionalStateOutcome {
 	if r.SchemaRegistryClient == nil {
-		return false
+		return functionalStateOutcome{}
 	}
 	baseURL := schemaRegistryBaseURL(instance)
 	tlsConf, ok := r.schemaRegistryTLSConfig(ctx, instance, logger)
 	if !ok {
 		logger.V(1).Info("Skipping REST serving check: cannot establish trust for the REST endpoint")
-		return false
+		setFunctionalCondition(instance, "Serving", metav1.ConditionUnknown, "ServingCheckUnsupported",
+			"REST serving check is unsupported for this TLS configuration; Ready is not gated by it")
+		setFunctionalCondition(instance, "Configured", metav1.ConditionUnknown, "ConfiguredCheckUnsupported",
+			"REST compatibility check is unsupported for this TLS configuration")
+		return functionalStateOutcome{}
 	}
 
 	mode, err := r.SchemaRegistryClient.GetMode(ctx, baseURL, tlsConf)
 	if err != nil {
-		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "Serving",
-			Status:             metav1.ConditionFalse,
-			Reason:             "ServingCheckFailed",
-			Message:            fmt.Sprintf("Schema Registry REST API is not reachable: %v", err),
-			ObservedGeneration: instance.Generation,
-		})
-		return true
+		if isSchemaRegistryAuthError(err) {
+			logger.V(1).Info("REST endpoint requires authentication the operator does not support; reporting Unknown", "Reason", err)
+			setFunctionalCondition(instance, "Serving", metav1.ConditionUnknown, "ServingCheckUnauthenticated",
+				fmt.Sprintf("REST serving check skipped: registry requires authentication (%v)", err))
+			setFunctionalCondition(instance, "Configured", metav1.ConditionUnknown, "ConfiguredCheckUnauthenticated",
+				"REST compatibility check skipped: registry requires authentication")
+			return functionalStateOutcome{}
+		}
+		message := fmt.Sprintf("Schema Registry REST API is not reachable: %v", err)
+		setFunctionalCondition(instance, "Serving", metav1.ConditionFalse, "ServingCheckFailed", message)
+		setFunctionalCondition(instance, "Configured", metav1.ConditionUnknown, "ServingUnavailable",
+			"REST compatibility check skipped while the registry API is unreachable")
+		return functionalStateOutcome{
+			Failed:         true,
+			FailureReason:  "ServingNotReady",
+			FailureMessage: message,
+			RecheckAfter:   servingRecheckInterval,
+		}
 	}
 	if mode != "READWRITE" {
-		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "Serving",
-			Status:             metav1.ConditionFalse,
-			Reason:             "NotServing",
-			Message:            fmt.Sprintf("Schema Registry mode is %q, want READWRITE", mode),
-			ObservedGeneration: instance.Generation,
-		})
-		return true
+		message := fmt.Sprintf("Schema Registry mode is %q, want READWRITE", mode)
+		setFunctionalCondition(instance, "Serving", metav1.ConditionFalse, "NotServing", message)
+		setFunctionalCondition(instance, "Configured", metav1.ConditionUnknown, "NotServing",
+			"REST compatibility check skipped while the registry is not READWRITE")
+		return functionalStateOutcome{
+			Failed:         true,
+			FailureReason:  "ServingNotReady",
+			FailureMessage: message,
+			RecheckAfter:   servingRecheckInterval,
+		}
 	}
-	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-		Type:               "Serving",
-		Status:             metav1.ConditionTrue,
-		Reason:             "Serving",
-		Message:            "Schema Registry REST API is serving (mode READWRITE)",
-		ObservedGeneration: instance.Generation,
-	})
+	setFunctionalCondition(instance, "Serving", metav1.ConditionTrue, "Serving",
+		"Schema Registry REST API is serving (mode READWRITE)")
 
 	// Enforce the live compatibility level. The env var remains the startup
 	// default; a live PUT converges a server whose value drifted (or that
@@ -272,16 +325,56 @@ func (r *StrimziSchemaRegistryReconciler) reconcileFunctionalState(
 	}
 	current, err := r.SchemaRegistryClient.GetConfig(ctx, baseURL, tlsConf)
 	if err != nil {
-		logger.V(1).Info("Failed to read the live compatibility level", "Reason", err)
-		return false
+		if isSchemaRegistryAuthError(err) {
+			logger.V(1).Info("REST config endpoint requires authentication the operator does not support; reporting Unknown", "Reason", err)
+			setFunctionalCondition(instance, "Configured", metav1.ConditionUnknown, "ConfiguredCheckUnauthenticated",
+				fmt.Sprintf("REST compatibility check skipped: registry requires authentication (%v)", err))
+			return functionalStateOutcome{}
+		}
+		message := fmt.Sprintf("Failed to read the live compatibility level: %v", err)
+		setFunctionalCondition(instance, "Configured", metav1.ConditionFalse, "ConfigCheckFailed", message)
+		return functionalStateOutcome{
+			Failed:         true,
+			FailureReason:  "ConfiguredNotReady",
+			FailureMessage: message,
+			RecheckAfter:   servingRecheckInterval,
+		}
 	}
 	if strings.EqualFold(current, want) {
-		return false
+		setFunctionalCondition(instance, "Configured", metav1.ConditionTrue, "Configured",
+			fmt.Sprintf("Live compatibility level is %s", want))
+		return functionalStateOutcome{RecheckAfter: configurationRecheckInterval}
 	}
 	if err := r.SchemaRegistryClient.PutConfig(ctx, baseURL, want, tlsConf); err != nil {
+		if isSchemaRegistryAuthError(err) {
+			logger.V(1).Info("REST config update requires authentication the operator does not support; reporting Unknown", "Reason", err)
+			setFunctionalCondition(instance, "Configured", metav1.ConditionUnknown, "ConfiguredCheckUnauthenticated",
+				fmt.Sprintf("REST compatibility update skipped: registry requires authentication (%v)", err))
+			return functionalStateOutcome{}
+		}
 		logger.Error(err, "Failed to update the live compatibility level", "Current", current, "Desired", want)
-		return false
+		message := fmt.Sprintf("Failed to update the live compatibility level from %s to %s: %v", current, want, err)
+		setFunctionalCondition(instance, "Configured", metav1.ConditionFalse, "ConfigUpdateFailed", message)
+		return functionalStateOutcome{
+			Failed:         true,
+			FailureReason:  "ConfiguredNotReady",
+			FailureMessage: message,
+			RecheckAfter:   servingRecheckInterval,
+		}
 	}
 	logger.Info("Updated the live compatibility level", "Previous", current, "Desired", want)
-	return false
+	setFunctionalCondition(instance, "Configured", metav1.ConditionTrue, "Configured",
+		fmt.Sprintf("Live compatibility level converged from %s to %s", current, want))
+	return functionalStateOutcome{RecheckAfter: configurationRecheckInterval}
+}
+
+// setFunctionalCondition writes one REST condition with the CR generation.
+func setFunctionalCondition(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry, conditionType string, status metav1.ConditionStatus, reason, message string) {
+	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+		Type:               conditionType,
+		Status:             status,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: instance.Generation,
+	})
 }
