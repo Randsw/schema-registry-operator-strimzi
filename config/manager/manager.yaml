@@ -82,6 +82,9 @@ spec:
         args:
           - --leader-elect
           - --health-probe-bind-address=:8081
+          # Match the Helm chart default: live REST checks are enabled unless
+          # explicitly disabled (Helm restChecks.enabled, or omit this flag).
+          - --enable-schema-registry-rest=true
         image: controller:latest
         name: manager
         securityContext:

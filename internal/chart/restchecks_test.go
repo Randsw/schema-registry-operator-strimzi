@@ -18,6 +18,7 @@ package chart
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -109,4 +110,51 @@ func TestValuesManagerRoleGrantsKafkaNodePools(t *testing.T) {
 		}
 	}
 	t.Fatal("values.yaml manager-role rules do not grant access to kafkanodepools.kafka.strimzi.io")
+}
+
+// TestKustomizeAndHelmDefaultRestChecksParity guards the M-7 installation
+// parity contract: both default installation paths must enable the same REST
+// readiness behavior instead of Helm enabling checks while Kustomize omits the
+// flag.
+func TestKustomizeAndHelmDefaultRestChecksParity(t *testing.T) {
+	managerYAML, err := os.ReadFile(filepath.Join(repoRoot(t), "config", "manager", "manager.yaml"))
+	if err != nil {
+		t.Fatalf("failed to read config/manager/manager.yaml: %v", err)
+	}
+	if !strings.Contains(string(managerYAML), "--enable-schema-registry-rest=true") {
+		t.Error("config/manager/manager.yaml must pass --enable-schema-registry-rest=true so Kustomize matches Helm's REST check default")
+	}
+	if helmAvailable(t) {
+		rendered := string(renderChart(t))
+		if !strings.Contains(rendered, "--enable-schema-registry-rest=true") {
+			t.Error("Helm default render must pass --enable-schema-registry-rest=true")
+		}
+	}
+	if kustomizeAvailable(t) {
+		out, err := exec.Command("kubectl", "kustomize", filepath.Join(repoRoot(t), "config", "default")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("kubectl kustomize config/default failed: %v\n%s", err, out)
+		}
+		docs := renderedDocs(t, out)
+		dep := findDeploymentDoc(t, docs)
+		spec, _ := dep["spec"].(map[string]any)
+		template, _ := spec["template"].(map[string]any)
+		podSpec, _ := template["spec"].(map[string]any)
+		containers, _ := podSpec["containers"].([]any)
+		if len(containers) == 0 {
+			t.Fatal("rendered kustomize Deployment has no containers")
+		}
+		container, _ := containers[0].(map[string]any)
+		args, _ := container["args"].([]any)
+		found := false
+		for _, arg := range args {
+			if s, ok := arg.(string); ok && s == "--enable-schema-registry-rest=true" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("rendered config/default Deployment args %v missing --enable-schema-registry-rest=true", args)
+		}
+	}
 }

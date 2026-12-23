@@ -345,6 +345,29 @@ func TestCertificateReadyConvergesWithDerivedJKS(t *testing.T) {
 	if err := c.Get(context.Background(), types.NamespacedName{Name: derived, Namespace: inst.Namespace}, &corev1.Secret{}); err != nil {
 		t.Errorf("expected the derived JKS secret to be created: %v", err)
 	}
+
+	// Without the Certificate watch (cert-manager installed after startup),
+	// validation schedules a fallback recheck even after Certificate readiness.
+	stored := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
+	if err := c.Get(context.Background(), types.NamespacedName{Name: inst.Name, Namespace: inst.Namespace}, stored); err != nil {
+		t.Fatalf("failed to get CR: %v", err)
+	}
+	r.certManagerWatchRegistered = false
+	validated, _, done, err := r.validateSpec(context.Background(), stored, stored.Status.DeepCopy(), logr.Logger{})
+	if err != nil || done || validated == nil {
+		t.Fatalf("validateSpec failed: validated=%v done=%v err=%v", validated, done, err)
+	}
+	if validated.certManagerFallbackCheck <= 0 {
+		t.Error("expected a fallback recheck when the Certificate watch is unavailable even after readiness")
+	}
+	r.certManagerWatchRegistered = true
+	validated, _, done, err = r.validateSpec(context.Background(), stored, stored.Status.DeepCopy(), logr.Logger{})
+	if err != nil || done || validated == nil {
+		t.Fatalf("validateSpec with watch failed: validated=%v done=%v err=%v", validated, done, err)
+	}
+	if validated.certManagerFallbackCheck != 0 {
+		t.Errorf("expected no fallback recheck with Certificate watch registered, got %v", validated.certManagerFallbackCheck)
+	}
 }
 
 func TestMapCertificateToRequests(t *testing.T) {

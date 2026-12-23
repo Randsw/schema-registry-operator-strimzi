@@ -68,7 +68,7 @@ func TestUpdateStatusRecordsDeploymentFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("updateStatus: %v", err)
 	}
-	if recheck {
+	if recheck.Failed || recheck.RecheckAfter != 0 {
 		t.Error("expected no serving recheck without a REST client")
 	}
 	stored := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
@@ -126,7 +126,7 @@ func TestUpdateStatusSurfacesPausedDeployment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("updateStatus: %v", err)
 	}
-	if recheck {
+	if recheck.Failed || recheck.RecheckAfter != 0 {
 		t.Error("a paused deployment must not trigger a serving recheck")
 	}
 	stored := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}

@@ -123,6 +123,8 @@ spec:
                   enabled:
                     default: false
                     type: boolean
+                  operatornamespace:
+                    type: string
                 required:
                 - enabled
                 type: object

@@ -301,6 +301,13 @@ type NetworkPolicy struct {
 	// +optional
 	// +kubebuilder:default=false
 	AllowCrossNamespaceIngress bool `json:"allowcrossnamespaceingress,omitempty"`
+
+	// OperatorNamespace, when set, allows ingress from pods in this specific
+	// namespace in addition to the Schema Registry's own namespace. This is the
+	// narrow option for REST readiness checks when the operator runs outside
+	// the workload namespace, instead of allowing every namespace.
+	// +optional
+	OperatorNamespace string `json:"operatornamespace,omitempty"`
 }
 
 // OrdinalReplicaStatus reports the observed state of one ordinal Deployment

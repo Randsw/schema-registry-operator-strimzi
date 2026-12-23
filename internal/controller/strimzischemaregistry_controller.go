@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math/rand"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -137,6 +138,11 @@ const tlsCertRecheckJitterFraction = 0.1
 // recheckJitterSource returns a random value in [0,1). It is a variable so
 // tests can make the jitter deterministic (0.5 means no jitter).
 var recheckJitterSource = rand.Float64 //nolint:gosec // jitter only; not security-sensitive
+
+// certManagerFallbackRecheckInterval bounds how often certificate readiness
+// and issued Secrets are rechecked when the Certificate watch could not be
+// registered at startup (cert-manager installed after the operator).
+const certManagerFallbackRecheckInterval = 5 * time.Minute
 
 // jitteredRecheckInterval applies ±tlsCertRecheckJitterFraction to d so CRs
 // whose certificates were created together do not all recheck (and renew) on
@@ -390,9 +396,10 @@ func preBuiltKeystoreMaterialError(secretName string, secret *v1.Secret, keystor
 // effective instance with the resolved replication factor, and the Kafka
 // cluster name.
 type validatedSpec struct {
-	instance           *strimziregistryoperatorv1beta1.StrimziSchemaRegistry
-	effective          *strimziregistryoperatorv1beta1.StrimziSchemaRegistry
-	strimziClusterName string
+	instance                 *strimziregistryoperatorv1beta1.StrimziSchemaRegistry
+	effective                *strimziregistryoperatorv1beta1.StrimziSchemaRegistry
+	strimziClusterName       string
+	certManagerFallbackCheck time.Duration
 }
 
 // validateSpec runs every spec, certificate, secret, cluster-label, storage
@@ -439,6 +446,7 @@ func (r *StrimziSchemaRegistryReconciler) validateSpec(
 	logger logr.Logger,
 ) (*validatedSpec, ctrl.Result, bool, error) {
 	var err error
+	var certManagerFallbackCheck time.Duration
 	// Validate the CR name and arbitrary configuration before any resource is
 	// rendered.
 	for _, validation := range []struct {
@@ -577,6 +585,13 @@ func (r *StrimziSchemaRegistryReconciler) validateSpec(
 		}
 		r.setCertificateGatingStatus(ctx, instance, origStatus, logger, true,
 			"Ready", "cert-manager Certificate is Ready")
+		certManagerFallbackCheck = 0
+		if !r.certManagerWatchRegistered {
+			// Without the Certificate watch (cert-manager CRD absent at operator
+			// start), keep a low-frequency fallback recheck even after readiness
+			// so Secret issuance/renewal/deletion still converges without restart.
+			certManagerFallbackCheck = jitteredRecheckInterval(certManagerFallbackRecheckInterval)
+		}
 		// In single-Deployment mode use the issued secret through the existing
 		// user-TLS machinery. The ordinal HTTPS topology handles its per-ordinal
 		// Certificate secrets in convergeOrdinalWorkload instead.
@@ -598,8 +613,8 @@ func (r *StrimziSchemaRegistryReconciler) validateSpec(
 		err = r.Get(ctx, types.NamespacedName{Name: instance.Spec.TLSSecretName, Namespace: instance.Namespace}, userTLSSecret)
 		if err != nil && !errors.IsNotFound(err) {
 			logger.Error(err, "Failed to get user-provided TLS secret", "Secret.Name", instance.Spec.TLSSecretName)
-			monitoring.StrimziSchemaRegistryReconcileErrorsTotal.Inc()
-			return nil, ctrl.Result{}, true, err
+			result, failureErr := r.reconcileFailure(ctx, instance, origStatus, logger, err)
+			return nil, result, true, failureErr
 		}
 		var userTLSSecretObj *v1.Secret
 		if err == nil {
@@ -679,9 +694,10 @@ func (r *StrimziSchemaRegistryReconciler) validateSpec(
 	}
 
 	return &validatedSpec{
-		instance:           instance,
-		effective:          effectiveInstance,
-		strimziClusterName: strimziClusterName,
+		instance:                 instance,
+		effective:                effectiveInstance,
+		strimziClusterName:       strimziClusterName,
+		certManagerFallbackCheck: certManagerFallbackCheck,
 	}, ctrl.Result{}, false, nil
 }
 
@@ -759,8 +775,8 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	strimziClusterName := validated.strimziClusterName
 
 	var (
-		tlsRecheck          time.Duration
-		servingNeedsRecheck bool
+		tlsRecheck     time.Duration
+		servingOutcome functionalStateOutcome
 	)
 	if isOrdinalHTTPS(instance) {
 		deps, ordinalTLSRecheck, ordinalResult, done, err := r.convergeOrdinalWorkload(ctx, instance, effectiveInstance, strimziClusterName, origStatus, logger)
@@ -768,7 +784,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 			return ordinalResult, err
 		}
 		tlsRecheck = ordinalTLSRecheck
-		servingNeedsRecheck, err = r.updateOrdinalStatus(ctx, instance, origStatus, logger, deps)
+		servingOutcome, err = r.updateOrdinalStatus(ctx, instance, origStatus, logger, deps)
 		if err != nil {
 			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
 		}
@@ -778,7 +794,7 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 			return result, err
 		}
 		tlsRecheck = singleTLSRecheck
-		servingNeedsRecheck, err = r.updateStatus(ctx, instance, origStatus, logger, updatedDep)
+		servingOutcome, err = r.updateStatus(ctx, instance, origStatus, logger, updatedDep)
 		if err != nil {
 			return r.reconcileFailure(ctx, instance, origStatus, logger, err)
 		}
@@ -794,8 +810,11 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	// failed REST serving check schedules its own shorter jittered requeue so
 	// Serving=False is re-checked even without an external event.
 	requeueAfter := time.Duration(0)
-	if servingNeedsRecheck {
-		requeueAfter = jitteredRecheckInterval(servingRecheckInterval)
+	if servingOutcome.RecheckAfter > 0 {
+		requeueAfter = jitteredRecheckInterval(servingOutcome.RecheckAfter)
+	}
+	if validated.certManagerFallbackCheck > 0 && (requeueAfter == 0 || validated.certManagerFallbackCheck < requeueAfter) {
+		requeueAfter = validated.certManagerFallbackCheck
 	}
 	if tlsRecheck > 0 && (requeueAfter == 0 || tlsRecheck < requeueAfter) {
 		requeueAfter = tlsRecheck
@@ -1066,7 +1085,7 @@ func (r *StrimziSchemaRegistryReconciler) updateStatus(
 	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus,
 	logger logr.Logger,
 	updatedDep *apps.Deployment,
-) (bool, error) {
+) (functionalStateOutcome, error) {
 	// The Deployment's effective desired replica count: Spec.Replicas when
 	// set (e.g. by a manual kubectl scale, which  preserves), else the
 	// operator default of 1. updatedDep equals found in the steady state and
@@ -1089,7 +1108,7 @@ func (r *StrimziSchemaRegistryReconciler) updateStatus(
 	}
 	instance.Status.MinReadySeconds = updatedDep.Spec.MinReadySeconds
 
-	servingNeedsRecheck := false
+	servingOutcome := functionalStateOutcome{}
 	if updatedDep.Spec.Paused {
 		revisionHistoryLimit := "default"
 		if updatedDep.Spec.RevisionHistoryLimit != nil {
@@ -1109,19 +1128,15 @@ func (r *StrimziSchemaRegistryReconciler) updateStatus(
 			updatedDep.Status.UpdatedReplicas, instance.Generation, updatedDep.Generation, updatedDep.Status.ObservedGeneration)
 		meta.SetStatusCondition(&instance.Status.Conditions, condition)
 		if condition.Status == metav1.ConditionTrue {
-			servingNeedsRecheck = r.reconcileFunctionalState(ctx, instance, logger)
-			if servingNeedsRecheck {
-				// The REST serving check is enabled and failed: Ready must not
-				// claim the registry can serve while Serving is False.
-				message := "Schema Registry Deployment is ready but the REST serving check failed"
-				if serving := meta.FindStatusCondition(instance.Status.Conditions, "Serving"); serving != nil && serving.Message != "" {
-					message = serving.Message
-				}
+			servingOutcome = r.reconcileFunctionalState(ctx, instance, logger)
+			if servingOutcome.Failed {
+				// The REST check is enabled and failed: Ready must not claim
+				// the registry can serve while Serving/Configured is False.
 				meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
 					Type:               "Ready",
 					Status:             metav1.ConditionFalse,
-					Reason:             "ServingNotReady",
-					Message:            message,
+					Reason:             servingOutcome.FailureReason,
+					Message:            servingOutcome.FailureMessage,
 					ObservedGeneration: instance.Generation,
 				})
 				instance.Status.Status = "NotReady"
@@ -1143,9 +1158,9 @@ func (r *StrimziSchemaRegistryReconciler) updateStatus(
 	}
 	if err := r.patchStatusIfChanged(ctx, instance, origStatus); err != nil {
 		logger.Error(err, "Failed to update CR Status")
-		return servingNeedsRecheck, err
+		return servingOutcome, err
 	}
-	return servingNeedsRecheck, nil
+	return servingOutcome, nil
 }
 
 // reconcileFailure routes a Reconcile error according to its class:
@@ -1314,11 +1329,13 @@ func (r *StrimziSchemaRegistryReconciler) setCertificateGatingStatus(ctx context
 	_, _ = r.writeStatus(ctx, instance, origStatus, logger, status, conditions, warnings...)
 }
 
-// patchStatusIfChanged writes the status with a JSON merge patch when it
-// differs from the snapshot. Every status write path in the reconciler uses
-// this helper: merge patches do not require the stale resourceVersion and
-// cannot clobber concurrently added condition types the way a full
-// Status().Update does.
+// patchStatusIfChanged persists status changes with optimistic concurrency and
+// condition merging. A JSON merge patch replaces the conditions array
+// wholesale, so a condition added concurrently by another controller would be
+// silently erased. Instead we re-fetch the latest CR, merge foreign condition
+// types into our desired conditions, and update status with optimistic
+// locking, retrying a bounded number of conflicts. No write happens when the
+// effective status already matches the snapshot.
 func (r *StrimziSchemaRegistryReconciler) patchStatusIfChanged(ctx context.Context,
 	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
 	origStatus *strimziregistryoperatorv1beta1.StrimziSchemaRegistryStatus) error {
@@ -1329,9 +1346,38 @@ func (r *StrimziSchemaRegistryReconciler) patchStatusIfChanged(ctx context.Conte
 	if equality.Semantic.DeepEqual(origStatus, &instance.Status) {
 		return nil
 	}
-	base := instance.DeepCopy()
-	base.Status = *origStatus.DeepCopy()
-	return r.Status().Patch(ctx, instance, client.MergeFrom(base))
+	desired := *instance.Status.DeepCopy()
+	for attempt := 0; attempt < 3; attempt++ {
+		latest := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(instance), latest); err != nil {
+			return err
+		}
+		mergedConditions := append([]metav1.Condition(nil), desired.Conditions...)
+		seen := make(map[string]struct{}, len(mergedConditions))
+		for _, condition := range mergedConditions {
+			seen[condition.Type] = struct{}{}
+		}
+		for _, condition := range latest.Status.Conditions {
+			if _, ok := seen[condition.Type]; !ok {
+				mergedConditions = append(mergedConditions, condition)
+			}
+		}
+		updated := latest.DeepCopy()
+		updated.Status = *desired.DeepCopy()
+		updated.Status.Conditions = mergedConditions
+		updated.Status.ObservedGeneration = instance.Generation
+		patch := client.MergeFromWithOptions(latest.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		if err := r.Status().Patch(ctx, updated, patch); err != nil {
+			if errors.IsConflict(err) && attempt < 2 {
+				continue
+			}
+			return err
+		}
+		instance.Status = *updated.Status.DeepCopy()
+		instance.ResourceVersion = updated.ResourceVersion
+		return nil
+	}
+	return fmt.Errorf("failed to persist StrimziSchemaRegistry status after retries")
 }
 
 // warningEvent is a Warning event emitted alongside a status transition.
@@ -2204,6 +2250,40 @@ func (r *StrimziSchemaRegistryReconciler) mapStrimziResourceToRequests(ctx conte
 // lookup, so cluster-wide Secret churn does not cost O(CRs) per event.
 const tlsSecretNameFieldIndex = "spec.tlssecretname"
 
+// certManagerTLSSecretFieldIndex indexes the cert-manager-issued serving
+// Secret names (<name>-cm-tls and ordinal <name>-cm-tls-<i>) back to the CR.
+// Those Secrets are owned by cert-manager's Certificate, not directly by the
+// StrimziSchemaRegistry, so without this mapping their renewal/deletion events
+// never enqueue reconciliation once spec.tlssecretname is empty.
+const certManagerTLSSecretFieldIndex = "certificate.issuedTLSSecretNames"
+
+func certManagerIssuedSecretNamesForIndex(cr *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) []string {
+	if cr.Spec.Certificate == nil {
+		return nil
+	}
+	if isOrdinalHTTPS(cr) {
+		names := make([]string, 0, effectiveReplicas(cr))
+		for i := 0; i < int(effectiveReplicas(cr)); i++ {
+			names = append(names, certManagerTLSSecretNameForOrdinal(cr, i))
+		}
+		return names
+	}
+	return []string{certManagerTLSSecretName(cr)}
+}
+
+// isCertManagerIssuedTLSSecretName reports whether a Secret name has the
+// cert-manager-issued shape (<name>-cm-tls or ordinal <name>-cm-tls-<i>).
+func isCertManagerIssuedTLSSecretName(name string) bool {
+	if strings.HasSuffix(name, "-cm-tls") {
+		return true
+	}
+	if idx := strings.LastIndex(name, "-cm-tls-"); idx > 0 {
+		_, err := strconv.Atoi(name[idx+len("-cm-tls-"):])
+		return err == nil
+	}
+	return false
+}
+
 // mapSecretToRequests enqueues reconcile requests for the StrimziSchemaRegistry
 // CRs affected by a Secret event. Two matching paths:
 //  1. Label fast-path (unchanged): secrets carrying the strimzi.io/cluster
@@ -2315,6 +2395,24 @@ func (r *StrimziSchemaRegistryReconciler) mapSecretToRequests(ctx context.Contex
 			for i := range tlsReferencing.Items {
 				item := &tlsReferencing.Items[i]
 				if item.Spec.TLSSecretName != "" && item.Spec.TLSSecretName == obj.GetName() {
+					add(item.Name, item.Namespace)
+				}
+			}
+		}
+
+		// cert-manager-issued serving Secrets: map <name>-cm-tls[-i] back to
+		// the CR even though their controller owner is the Certificate. Only
+		// names in that shape pay for the second indexed List.
+		if isCertManagerIssuedTLSSecretName(obj.GetName()) {
+			certManagerReferencing := &strimziregistryoperatorv1beta1.StrimziSchemaRegistryList{}
+			if err := r.List(ctx, certManagerReferencing,
+				client.InNamespace(obj.GetNamespace()),
+				client.MatchingFields{certManagerTLSSecretFieldIndex: obj.GetName()},
+			); err != nil {
+				log.FromContext(ctx).Error(err, "Failed to list StrimziSchemaRegistry CRs for the cert-manager Secret watch path")
+			} else {
+				for i := range certManagerReferencing.Items {
+					item := &certManagerReferencing.Items[i]
 					add(item.Name, item.Namespace)
 				}
 			}
@@ -2453,6 +2551,17 @@ func (r *StrimziSchemaRegistryReconciler) SetupWithManager(mgr ctrl.Manager) err
 			return []string{cr.Spec.TLSSecretName}
 		}); err != nil {
 		return fmt.Errorf("failed to index StrimziSchemaRegistry by %s: %w", tlsSecretNameFieldIndex, err)
+	}
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(),
+		&strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}, certManagerTLSSecretFieldIndex,
+		func(obj client.Object) []string {
+			cr, ok := obj.(*strimziregistryoperatorv1beta1.StrimziSchemaRegistry)
+			if !ok {
+				return nil
+			}
+			return certManagerIssuedSecretNamesForIndex(cr)
+		}); err != nil {
+		return fmt.Errorf("failed to index StrimziSchemaRegistry by %s: %w", certManagerTLSSecretFieldIndex, err)
 	}
 
 	b := ctrl.NewControllerManagedBy(mgr).

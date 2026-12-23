@@ -2277,6 +2277,17 @@ func buildNetworkPolicy(instance *strimziregistryoperatorv1beta1.StrimziSchemaRe
 				PodSelector: &metav1.LabelSelector{},
 			},
 		}
+		if instance.Spec.NetworkPolicy != nil {
+			if ns := instance.Spec.NetworkPolicy.OperatorNamespace; ns != "" && ns != instance.Namespace {
+				ingressFrom = append(ingressFrom, networkingv1.NetworkPolicyPeer{
+					NamespaceSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{
+							"kubernetes.io/metadata.name": ns,
+						},
+					},
+				})
+			}
+		}
 	}
 
 	return &networkingv1.NetworkPolicy{

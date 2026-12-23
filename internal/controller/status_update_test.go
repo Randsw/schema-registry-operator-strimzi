@@ -73,8 +73,8 @@ func TestSetReconcileErrorStatusUsesSingleMergePatch(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("setReconcileErrorStatus hung on a persistent status patch failure")
 	}
-	if patches != 1 {
-		t.Errorf("expected exactly one merge-patch attempt, got %d", patches)
+	if patches != 3 {
+		t.Errorf("expected bounded 3 merge-patch attempts on persistent conflict, got %d", patches)
 	}
 	if updates != 0 {
 		t.Errorf("expected no full Status().Update calls, got %d", updates)
