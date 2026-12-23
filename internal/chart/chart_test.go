@@ -89,14 +89,27 @@ func TestCRDInstalledFromCrdsDirectory(t *testing.T) {
 		t.Errorf("unexpected CRD name %q in %s", crd.Metadata.Name, crdPath)
 	}
 
-	// No CRD may remain under templates/: files there are release resources
-	// and would be deleted on uninstall.
-	matches, err := filepath.Glob(filepath.Join(chartDir, "templates", "crds", "*.yaml"))
+	// No CRD may remain anywhere under templates/: files there are release
+	// resources and would be deleted on uninstall. Recursively inspect every
+	// template file, not only templates/crds/*.yaml.
+	err = filepath.WalkDir(filepath.Join(chartDir, "templates"), func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		if strings.Contains(string(raw), "kind: CustomResourceDefinition") {
+			t.Errorf("CRD template found under templates (release resource, deleted on uninstall): %s", path)
+		}
+		return nil
+	})
 	if err != nil {
-		t.Fatalf("failed to scan templates/crds: %v", err)
-	}
-	if len(matches) > 0 {
-		t.Errorf("CRD file(s) found under templates/crds (release resources, deleted on uninstall): %v", matches)
+		t.Fatalf("failed to walk chart templates: %v", err)
 	}
 }
 

@@ -80,6 +80,11 @@ By default the operator runs cluster-scoped (it watches every namespace). Set
 is rendered as a namespaced `Role`/`RoleBinding` in the release namespace and
 the operator watches only that namespace (see the
 [chart README](helm-chart/ssr-operator/README.md) for details and caveats).
+Cluster-scoped mode grants Secret read/write across all namespaces because the
+manager cache and reconcile loop cover every namespace; prefer namespace-scoped
+mode (or a dedicated per-namespace operator installation) whenever the
+operator does not need to manage CRs across namespaces. Cert-manager
+Certificate write access is only needed when using `spec.certificate`.
 
 The operator is deployed with **2 replicas** by default (both Helm and
 Kustomize), a `PodDisruptionBudget` (`maxUnavailable: 1`) and soft
@@ -539,6 +544,10 @@ spec:
 - `networkpolicy.allowcrossnamespaceingress` (default `false`) allows ingress to the Schema Registry from
   all namespaces instead of only the namespace of the `StrimziSchemaRegistry` resource. Only meaningful
   when `networkpolicy.enabled` is `true`.
+- `networkpolicy.operatorname` (optional) allows ingress from pods in one specific namespace in addition to
+  the CR's own namespace. When the operator runs outside the Schema Registry namespace and REST checks are
+  enabled, set this to the operator's namespace instead of allowing all namespaces, so the operator's
+  `GET /mode` and `/config` checks are not blocked by the default same-namespace NetworkPolicy.
 
   ```yaml
   spec:
@@ -580,6 +589,13 @@ ready. While the Deployment is starting, unavailable, or still converging (e.g. 
 surplus replicas terminate), the CR shows `Ready=False` with reason `NotReady`. If the Deployment is manually
 paused, the CR reports `Ready=False` with reason `DeploymentPaused` and
 `status.deploymentPaused: true` instead of waiting silently.
+
+The REST readiness path adds `Serving` and `Configured` conditions. `Serving=True/READWRITE`
+along with `Configured=True` means the live registry answered both checks; a failed check sets
+`Ready=False/ServingNotReady` or `Ready=False/ConfiguredNotReady` with a bounded requeue. When REST
+checks are unsupported (mutual TLS, or BASIC/RBAC-protected endpoints returning 401/403), the conditions
+are reported as `Unknown` without gating `Ready`. When `spec.certificate` is removed, a stale
+`CertificateReady` condition is cleared.
 
 Status also records `status.observedGeneration`, the desired `status.replicas`, the observed
 `status.readyReplicas`, and the managed Deployment's `status.deploymentStrategy`,
@@ -716,7 +732,18 @@ spec:
   all replicas.
 - While the CR sets `spec.replicas`, a manual `kubectl scale` is reverted on
   the next spec change (the CR is the source of truth). While `replicas` is
-  unset, manual scaling is preserved (see [Behavior changes](#behavior-changes)).
+  unset, manual scaling is preserved for plain HTTP (see [Behavior changes](#behavior-changes)).
+- **HTTPS scaling requires pinned `spec.replicas`.** With `securehttp: true` and
+  `spec.replicas` unset, the operator builds the single-replica HTTPS topology.
+  If the live Deployment is manually scaled or HPA-scaled above one replica, the
+  operator reports `Ready=False` with reason `HTTPSManualScalingUnsupported`
+  (`status.status: InvalidSpec`) and an actionable event; set `spec.replicas` to
+  the desired ordinal count so per-ordinal certificates and headless Services
+  are rendered.
+- Multi-ordinal updates (spec, credential, cluster CA, TLS renewal, cert-manager
+  rotation) are serialized: one ordinal Deployment is patched per reconcile and
+  the next waits until the previous ordinal has observed its current generation
+  with one updated and ready replica, preserving availability during rollouts.
 
 **Multi-replica HTTPS.** With `securehttp: true` and `replicas: N` (maximum
 `16` in this mode), the operator renders the per-ordinal topology instead of
@@ -753,9 +780,7 @@ pair, so combining `spec.replicas > 1` with `securehttp: true` and
 (`Ready=False`, reason `ReplicasRequirePerReplicaTLS`, `status.status:
 InvalidSpec`); counts above `16` report `ReplicasLimitExceeded`. Single-replica
 HTTPS and plain-HTTP multi-replica CRs keep the single-Deployment shape (with
-`host.name` from `status.podIP`). See
-[docs/audit-remediation/https-multi-replica-design.md](docs/audit-remediation/https-multi-replica-design.md)
-for the design rationale.
+`host.name` from `status.podIP`).
 
 ### Multiple CRs sharing one Kafka cluster
 
@@ -863,7 +888,10 @@ spec:
 ```
 
 Create the `schema-registry-basic-auth` secret containing the JAAS configuration
-file (for example `jaas.conf`). For more details see the Confluent documentation on
+file (for example `jaas.conf`). When BASIC/RBAC authentication is enabled, the
+operator's optional unauthenticated REST checks receive 401/403 and report
+`Serving`/`Configured` as `Unknown` without gating `Ready`; configure your
+monitoring around the authenticated endpoint or disable the REST checks. For more details see the Confluent documentation on
 [Schema Registry authentication](https://docs.confluent.io/platform/current/schema-registry/security/index.html#authentication)
 and [authentication.roles](https://docs.confluent.io/platform/current/schema-registry/installation/config.html#authentication-roles).
 
@@ -962,30 +990,35 @@ a recovering cluster. Use an external synthetic check against
 `GET /subjects` (or a client-level health check) when you need
 store-verified readiness.
 
-**REST-based serving check (enabled by default in the Helm chart).** Starting
+**REST-based serving check (enabled by default in Helm and Kustomize).** Starting
 the operator with `--enable-schema-registry-rest` (Helm:
-`restChecks.enabled=true`, the chart default) makes the reconciler query the
-registry after the Deployment is ready:
+`restChecks.enabled=true`, the chart default; default Kustomize manifests also
+pass the flag) makes the reconciler query the registry after the Deployment is
+ready:
 
 - `GET /mode` drives a `Serving` condition on the CR. `Serving=True` means the
   JVM answered `READWRITE`, so "functionally serving" is observable separately
   from the replica-count-based `Ready` condition.
-- When the check is enabled and fails, `Ready` is also set to
-  `False/ServingNotReady` and reconciliation requeues about every minute until
-  the registry serves again.
-- `GET /config` + `PUT /config` converge the live compatibility level so a
-  post-creation `spec.compatibilitylevel` change reaches the running registry.
-  The `SCHEMA_REGISTRY_SCHEMA_COMPATIBILITY_LEVEL` env var remains the startup
-  default.
+- `GET /config` drives a `Configured` condition and `PUT /config` converges the
+  live compatibility level so a post-creation `spec.compatibilitylevel` change
+  (or out-of-band drift) reaches the running registry. The
+  `SCHEMA_REGISTRY_SCHEMA_COMPATIBILITY_LEVEL` env var remains the startup
+  default. Successful checks are re-run periodically (~5m, jittered) so drift
+  is repaired without a Kubernetes event.
+- When a check fails, `Serving`/`Configured` is set to `False` and `Ready` is
+  set to `False/ServingNotReady` or `False/ConfiguredNotReady`; reconciliation
+  requeues about every minute until it recovers.
+- REST mutual TLS (`clientauth: true`), unverifiable serving certificates, and
+  BASIC/RBAC endpoints that return 401/403 are reported as explicit `Unknown`
+  conditions (`ServingCheckUnsupported`/`ConfiguredCheckUnsupported` or
+  `*Unauthenticated`) and do not gate `Ready`, so a healthy authenticated
+  registry is not marked unready by an unsupported unauthenticated client.
+  Configure REST credentials through your registry or disable the client check.
 
-The check is best-effort: an unreachable registry sets `Serving=False` with the
-error and never returns a reconcile error. It is skipped when REST mutual TLS
-is enabled (the operator does not hold a client certificate) or when the
-serving certificate cannot be verified against the cluster CA / the
-cert-manager secret's `ca.crt`; in those skip cases `Ready` stays driven by the
-Deployment rollout. Set `restChecks.enabled=false` (or omit the CLI flag) to
-disable REST checks. The kubelet probes remain TCP/HTTP and their limitation
-above still applies.
+The check is best-effort: an unreachable registry records the failure status
+and never returns a reconcile error. Set `restChecks.enabled=false` (or remove
+the CLI flag) to disable REST checks. The kubelet probes remain TCP/HTTP and
+their limitation above still applies.
 
 **Metrics TLS.** The metrics server defaults to an in-memory self-signed
 certificate. This is an accepted trade-off because `--metrics-secure=true`
