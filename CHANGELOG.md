@@ -1,3 +1,9 @@
+## [1.26.3](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.26.2...1.26.3) (2026-12-23)
+
+### 🛠 Fixes
+
+* phase 3 certificate and security hardening ([#408](https://github.com/Randsw/schema-registry-operator-strimzi/issues/408)) ([afe7975](https://github.com/Randsw/schema-registry-operator-strimzi/commit/afe79752bd109b0a4c3ec48b1af83bf261ab66ef))
+
 ## [1.26.2](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.26.1...1.26.2) (2026-12-23)
 
 ### 🛠 Fixes
