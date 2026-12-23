@@ -822,7 +822,7 @@ func TestBuildWorkflowStampsAndVerifiesReleaseVersion(t *testing.T) {
 		"build-args:",
 		"VERSION=${{ steps.meta.outputs.version }}",
 		"Verify published image reports release version",
-		"/manager --version",
+		"docker run --rm \"$IMAGE\" --version",
 		"EXPECTED_VERSION: ${{ steps.meta.outputs.version }}",
 		"test \"$got\" = \"$EXPECTED_VERSION\"",
 	} {

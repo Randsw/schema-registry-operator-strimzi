@@ -61,7 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           docker pull "$IMAGE"
-          got=$(docker run --rm "$IMAGE" /manager --version)
+          got=$(docker run --rm "$IMAGE" --version)
           echo "published image reports version: $got"
           test "$got" = "$EXPECTED_VERSION"
     Release:

@@ -624,7 +624,7 @@ jobs:
           IMAGE: ${{ steps.rendered.outputs.image }}
       - name: Verify built image reports rendered version
         run: |
-          got=$(docker run --rm "$IMAGE" /manager --version)
+          got=$(docker run --rm "$IMAGE" --version)
           echo "$got"
           tag="${IMAGE##*:}"
           test "$got" = "$tag"
