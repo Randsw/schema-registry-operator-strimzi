@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	go_err "errors"
 	"fmt"
@@ -30,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -101,24 +104,52 @@ func selectorLabelsForStrimziSchemaRegistryOperator(name string) map[string]stri
 const maxLabelValueLength = 63
 
 // imageVersionLabel derives the app.kubernetes.io/version label value from
-// the container image reference: the substring after the last ':' when it is
-// a tag rather than part of a registry host, "latest" when the image carries
-// no tag. A digest-pinned image (image@sha256:<64 hex chars>) yields a
-// 64-character value that exceeds the 63-character Kubernetes label limit,
-// so the digest is truncated. The label is no longer part of the
-// Deployment selector but remains a pod label and must stay valid.
+// the container image reference. It keeps the tag (or digest) when that is
+// already a valid Kubernetes label value, and otherwise normalizes it to a
+// sanitized value plus a short digest of the full image reference so distinct
+// malformed/long tags cannot collide into the same label. The result always
+// passes validation.IsValidLabelValue and is at most 63 characters.
 func imageVersionLabel(image string) string {
-	parts := strings.Split(image, ":")
-	if len(parts) > 1 {
-		last := parts[len(parts)-1]
-		if !strings.Contains(last, "/") {
-			if len(last) > maxLabelValueLength {
-				return last[:maxLabelValueLength]
-			}
-			return last
+	raw := "latest"
+	ref := image
+	if at := strings.Index(ref, "@"); at >= 0 {
+		digest := ref[at+1:]
+		ref = ref[:at]
+		if digest != "" {
+			raw = strings.ReplaceAll(digest, ":", "-")
 		}
 	}
-	return "latest"
+	lastSlash := strings.LastIndex(ref, "/")
+	if colon := strings.LastIndex(ref, ":"); colon > lastSlash && colon < len(ref)-1 {
+		raw = ref[colon+1:]
+	}
+	if validation.IsValidLabelValue(raw) == nil {
+		return raw
+	}
+	sanitized := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			return r
+		}
+		return '-'
+	}, raw)
+	sanitized = strings.Trim(sanitized, "-_.")
+	if sanitized == "" {
+		sanitized = "image"
+	}
+	sum := sha256.Sum256([]byte(image))
+	suffix := hex.EncodeToString(sum[:4])
+	budget := maxLabelValueLength - 1 - len(suffix)
+	if len(sanitized) > budget {
+		sanitized = strings.TrimRight(sanitized[:budget], "-_.")
+		if sanitized == "" {
+			sanitized = "image"
+		}
+	}
+	candidate := sanitized + "-" + suffix
+	if validation.IsValidLabelValue(candidate) == nil {
+		return candidate
+	}
+	return "image-" + suffix
 }
 
 // labelsForStrimziSchemaRegistryOperator returns the standard set of labels
@@ -1430,13 +1461,14 @@ func (r *StrimziSchemaRegistryReconciler) getClusterCASecret(instance *strimzire
 	if clusterCASecret != nil {
 		return clusterCASecret, nil
 	}
-	logger.V(1).Info("Searching for cluster CA secret", "Secret", clusterName+clusterCASuffix)
+	certSecretName, _ := r.resolveClusterCASecretNames(ctx, instance, clusterName)
+	logger.V(1).Info("Searching for cluster CA secret", "Secret", certSecretName)
 	clusterSecret := &v1.Secret{}
-	err := r.Get(ctx, types.NamespacedName{Name: clusterName + clusterCASuffix, Namespace: instance.Namespace}, clusterSecret)
+	err := r.Get(ctx, types.NamespacedName{Name: certSecretName, Namespace: instance.Namespace}, clusterSecret)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return nil, newDependencyNotReadyError("cluster CA secret %s/%s not found; waiting for Strimzi to create it",
-				instance.Namespace, clusterName+clusterCASuffix)
+				instance.Namespace, certSecretName)
 		}
 		return nil, err
 	}
@@ -1481,7 +1513,7 @@ func (r *StrimziSchemaRegistryReconciler) getSASLUserSecret(
 		}
 		return nil, err
 	}
-	logger.V(1).Info("SASL KafkaUser secret", "Version", userSecret.ResourceVersion, "ContentHash", secretDataHash(userSecret))
+	logger.V(1).Info("SASL KafkaUser secret", "Version", userSecret.ResourceVersion)
 	return userSecret, nil
 }
 
@@ -2500,23 +2532,24 @@ func (r *StrimziSchemaRegistryReconciler) createManagedTLSSecret(instance *strim
 	logger.Info("Creating secret for schema registry TLS")
 	clusterCertSecret := &v1.Secret{}
 	clusterKeySecret := &v1.Secret{}
-	logger.V(1).Info("Searching for cluster CA cert secret", "Secret", clusterName+clusterCASuffix)
-	err := r.Get(ctx, types.NamespacedName{Name: clusterName + clusterCASuffix, Namespace: instance.Namespace},
+	certSecretName, keySecretName := r.resolveClusterCASecretNames(ctx, instance, clusterName)
+	logger.V(1).Info("Searching for cluster CA cert secret", "Secret", certSecretName)
+	err := r.Get(ctx, types.NamespacedName{Name: certSecretName, Namespace: instance.Namespace},
 		clusterCertSecret)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return nil, false, newDependencyNotReadyError("cluster CA secret %s/%s not found; waiting for Strimzi to create it",
-				instance.Namespace, clusterName+clusterCASuffix)
+				instance.Namespace, certSecretName)
 		}
 		return nil, false, err
 	}
-	logger.V(1).Info("Searching for cluster CA key secret", "Secret", clusterName+clusterCAKeySuffix)
-	err = r.Get(ctx, types.NamespacedName{Name: clusterName + clusterCAKeySuffix, Namespace: instance.Namespace},
+	logger.V(1).Info("Searching for cluster CA key secret", "Secret", keySecretName)
+	err = r.Get(ctx, types.NamespacedName{Name: keySecretName, Namespace: instance.Namespace},
 		clusterKeySecret)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return nil, false, newDependencyNotReadyError("cluster CA key secret %s/%s not found; waiting for Strimzi to create it",
-				instance.Namespace, clusterName+clusterCAKeySuffix)
+				instance.Namespace, keySecretName)
 		}
 		return nil, false, err
 	}

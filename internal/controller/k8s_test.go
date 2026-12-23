@@ -44,6 +44,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation"
 	eventsfake "k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -4996,20 +4997,29 @@ func TestIsStaleDerivedJKSSecret(t *testing.T) {
 // value that exceeds the 63-character Kubernetes label limit, so the digest
 // must be truncated.
 func TestImageVersionLabel(t *testing.T) {
-	digest := strings.Repeat("a", 64)
 	cases := []struct {
 		name  string
 		image string
 		want  string
 	}{
-		{name: "digest-pinned image is truncated to 63 chars", image: "confluentinc/cp-schema-registry@sha256:" + digest, want: digest[:maxLabelValueLength]},
-		{name: "tag plus digest is truncated to 63 chars", image: "confluentinc/cp-schema-registry:7.6.1@sha256:" + digest, want: digest[:maxLabelValueLength]},
+		{name: "normal tag", image: "confluentinc/cp-schema-registry:7.6.1", want: "7.6.1"},
+		{name: "registry port does not become tag", image: "localhost:5000/repo:1.2.3", want: "1.2.3"},
+		{name: "tag plus digest keeps valid tag", image: "confluentinc/cp-schema-registry:7.6.1@sha256:" + strings.Repeat("a", 64), want: "7.6.1"},
+		{name: "leading underscore is sanitized", image: "repo:_tag"},
+		{name: "trailing dash is sanitized", image: "repo:tag-"},
+		{name: "trailing dot is sanitized", image: "repo:tag."},
+		{name: "long tag is normalized to 63 chars", image: "repo:" + strings.Repeat("a", 80)},
+		{name: "digest-pinned image is normalized", image: "confluentinc/cp-schema-registry@sha256:" + strings.Repeat("a", 64)},
+		{name: "no tag defaults to latest", image: "confluentinc/cp-schema-registry", want: "latest"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := imageVersionLabel(tc.image)
-			if got != tc.want {
+			if tc.want != "" && got != tc.want {
 				t.Errorf("imageVersionLabel(%q) = %q, want %q", tc.image, got, tc.want)
+			}
+			if errs := validation.IsValidLabelValue(got); len(errs) > 0 {
+				t.Errorf("imageVersionLabel(%q) = %q is not a valid Kubernetes label value: %v", tc.image, got, errs)
 			}
 			if len(got) > maxLabelValueLength {
 				t.Errorf("label value %q exceeds the %d-char Kubernetes limit", got, maxLabelValueLength)
@@ -5017,12 +5027,15 @@ func TestImageVersionLabel(t *testing.T) {
 		})
 	}
 
-	// The digest-pinned value must also be a valid label value end to end:
-	// hex characters are within the allowed set and the length is capped.
-	ls := labelsForStrimziSchemaRegistryOperator("test-sr", "confluentinc/cp-schema-registry@sha256:"+digest, "kafka")
-	version := ls["app.kubernetes.io/version"]
-	if len(version) != maxLabelValueLength {
-		t.Errorf("expected the version label to be capped at %d chars, got %d (%q)", maxLabelValueLength, len(version), version)
+	// Malformed tags that normalize are distinct via the short image digest.
+	a := imageVersionLabel("repo:_tag")
+	b := imageVersionLabel("repo:tag-")
+	if a == b {
+		t.Errorf("different malformed tags collided into the same label %q", a)
+	}
+	ls := labelsForStrimziSchemaRegistryOperator("test-sr", "confluentinc/cp-schema-registry@sha256:"+strings.Repeat("a", 64), "kafka")
+	if errs := validation.IsValidLabelValue(ls["app.kubernetes.io/version"]); len(errs) > 0 {
+		t.Errorf("version label from digest image is invalid: %v", errs)
 	}
 }
 

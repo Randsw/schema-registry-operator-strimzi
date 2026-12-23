@@ -42,6 +42,10 @@ import (
 // stays stale until an unrelated event arrives.
 const servingRecheckInterval = time.Minute
 
+// maxRESTResponseBytes bounds REST response bodies so a malformed or hostile
+// endpoint cannot exhaust operator memory.
+const maxRESTResponseBytes = 1 << 20
+
 // configurationRecheckInterval is how often a successful REST check is
 // repeated so out-of-band drift (for example a compatibility level changed
 // directly against the registry) is detected and repaired without a
@@ -117,7 +121,8 @@ func (c *httpSchemaRegistryClient) do(ctx context.Context, method, url string, b
 		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/vnd.schemaregistry.v1+json")
-	transport := &http.Transport{TLSClientConfig: tlsConf}
+	transport := &http.Transport{TLSClientConfig: tlsConf, DisableKeepAlives: true}
+	defer transport.CloseIdleConnections()
 	client := &http.Client{Timeout: c.timeout, Transport: transport}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -126,9 +131,12 @@ func (c *httpSchemaRegistryClient) do(ctx context.Context, method, url string, b
 	defer func() {
 		_ = resp.Body.Close()
 	}()
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRESTResponseBytes+1))
 	if err != nil {
 		return resp.StatusCode, nil, err
+	}
+	if len(data) > maxRESTResponseBytes {
+		return resp.StatusCode, nil, fmt.Errorf("response body exceeds %d byte limit", maxRESTResponseBytes)
 	}
 	return resp.StatusCode, data, nil
 }
@@ -237,7 +245,8 @@ func (r *StrimziSchemaRegistryReconciler) schemaRegistryTLSConfig(
 			return nil, false
 		}
 		secret := &corev1.Secret{}
-		if err := r.Get(ctx, types.NamespacedName{Name: clusterName + clusterCASuffix, Namespace: instance.Namespace}, secret); err != nil {
+		caCertSecretName, _ := r.resolveClusterCASecretNames(ctx, instance, clusterName)
+		if err := r.Get(ctx, types.NamespacedName{Name: caCertSecretName, Namespace: instance.Namespace}, secret); err != nil {
 			logger.V(1).Info("Cannot verify the REST API certificate: cluster CA secret unavailable", "Reason", err)
 			return nil, false
 		}
