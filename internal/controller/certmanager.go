@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -251,16 +252,40 @@ func certificateIsReady(cert *unstructured.Unstructured) bool {
 	if err != nil || !found {
 		return false
 	}
+	generation := cert.GetGeneration()
 	for _, raw := range conditions {
 		condition, ok := raw.(map[string]interface{})
 		if !ok {
 			continue
 		}
-		if condition["type"] == "Ready" && condition["status"] == "True" {
-			return true
+		if condition["type"] != "Ready" || condition["status"] != "True" {
+			continue
 		}
+		if generation > 0 {
+			observed, ok := unstructuredInt64(condition["observedGeneration"])
+			if !ok || observed < generation {
+				continue
+			}
+		}
+		return true
 	}
 	return false
+}
+
+// unstructuredInt64 converts numeric unstructured condition fields to int64.
+func unstructuredInt64(value any) (int64, bool) {
+	switch v := value.(type) {
+	case int64:
+		return v, true
+	case int32:
+		return int64(v), true
+	case int:
+		return int64(v), true
+	case float64:
+		return int64(v), true
+	default:
+		return 0, false
+	}
 }
 
 // mapCertificateToRequests maps a cert-manager Certificate event back to its
@@ -289,4 +314,55 @@ func (r *StrimziSchemaRegistryReconciler) certManagerWatchMapper() func(ctx cont
 func certManagerAPIAvailable(mgr ctrl.Manager) bool {
 	_, err := mgr.GetRESTMapper().RESTMapping(certManagerCertificateGVK.GroupKind(), certManagerCertificateGVK.Version)
 	return err == nil
+}
+
+// desiredCertificateNames returns the Certificates that should exist for the
+// current CR spec/topology.
+func desiredCertificateNames(instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry) map[string]struct{} {
+	names := map[string]struct{}{}
+	if instance.Spec.Certificate == nil {
+		return names
+	}
+	if isOrdinalHTTPS(instance) {
+		for i := 0; i < int(effectiveReplicas(instance)); i++ {
+			names[certManagerCertificateNameForOrdinal(instance, i)] = struct{}{}
+		}
+		return names
+	}
+	names[certManagerCertificateName(instance)] = struct{}{}
+	return names
+}
+
+// gcObsoleteCertificates deletes cert-manager Certificates controlled by this
+// CR that are outside the desired set (for example after cert-manager is
+// disabled or the topology switches between single and ordinal). It is best
+// effort hygiene and never touches user/foreign Certificates.
+func (r *StrimziSchemaRegistryReconciler) gcObsoleteCertificates(
+	ctx context.Context,
+	instance *strimziregistryoperatorv1beta1.StrimziSchemaRegistry,
+	logger logr.Logger,
+) {
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(certManagerCertificateGVK.GroupVersion().WithKind("CertificateList"))
+	if err := r.List(ctx, list, client.InNamespace(instance.Namespace)); err != nil {
+		if !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+			logger.V(1).Info("Unable to list cert-manager Certificates for obsolete resource cleanup", "Reason", err)
+		}
+		return
+	}
+	desired := desiredCertificateNames(instance)
+	for i := range list.Items {
+		item := &list.Items[i]
+		if _, ok := desired[item.GetName()]; ok {
+			continue
+		}
+		if !controllerOwnerMatches(instance, item) {
+			continue
+		}
+		if err := r.Delete(ctx, item); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+			logger.V(1).Info("Failed to delete obsolete Certificate", "Certificate.Name", item.GetName(), "Reason", err)
+			continue
+		}
+		logger.Info("Deleted obsolete cert-manager Certificate", "Certificate.Name", item.GetName())
+	}
 }

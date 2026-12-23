@@ -184,7 +184,8 @@ func (r *StrimziSchemaRegistryReconciler) ordinalManagedTLSRenewalReason(
 	caChanged := false
 	certFound := false
 	keyFound := false
-	err := r.Get(ctx, types.NamespacedName{Name: strimziClusterName + clusterCASuffix, Namespace: instance.Namespace}, caCertSecret)
+	caCertSecretName, caKeySecretName := r.resolveClusterCASecretNames(ctx, instance, strimziClusterName)
+	err := r.Get(ctx, types.NamespacedName{Name: caCertSecretName, Namespace: instance.Namespace}, caCertSecret)
 	switch {
 	case err == nil:
 		certFound = true
@@ -193,7 +194,7 @@ func (r *StrimziSchemaRegistryReconciler) ordinalManagedTLSRenewalReason(
 		return "", 0, err
 	}
 	if certFound {
-		err = r.Get(ctx, types.NamespacedName{Name: strimziClusterName + clusterCAKeySuffix, Namespace: instance.Namespace}, caKeySecret)
+		err = r.Get(ctx, types.NamespacedName{Name: caKeySecretName, Namespace: instance.Namespace}, caKeySecret)
 		switch {
 		case err == nil:
 			keyFound = true

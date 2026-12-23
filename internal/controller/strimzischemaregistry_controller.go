@@ -729,6 +729,11 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 	// re-triggers this reconcile forever because the controller watches its
 	// own CR via For().
 	origStatus := instance.Status.DeepCopy()
+	// Remove the cert-manager condition when the certificate block is disabled
+	// so a previously Ready CR cannot retain a stale CertificateReady=False.
+	if instance.Spec.Certificate == nil {
+		meta.RemoveStatusCondition(&instance.Status.Conditions, "CertificateReady")
+	}
 	// Handle deletion first: the operator no longer adds a finalizer,
 	// but CRs created by older releases may still carry one. Removing it here
 	// is what lets those CRs complete deletion instead of staying stuck in
@@ -804,6 +809,12 @@ func (r *StrimziSchemaRegistryReconciler) Reconcile(ctx context.Context, req ctr
 		return result, err
 	}
 	r.updateInstanceCountMetric(ctx)
+	// Garbage-collect obsolete owned Certificates only after the workload has
+	// converged to Ready, so a topology transition never deletes the old
+	// serving certificate before replacements are usable.
+	if instance.Status.Status == "Ok" && (instance.Spec.Certificate != nil || meta.FindStatusCondition(origStatus.Conditions, "CertificateReady") != nil) {
+		r.gcObsoleteCertificates(ctx, instance, logger)
+	}
 	// When an operator-managed REST API TLS secret is in use, schedule a
 	// periodic recheck so handleTLSCertExpiry runs even if no watch event
 	// ever fires again; otherwise a certificate could expire silently. A
@@ -1357,10 +1368,21 @@ func (r *StrimziSchemaRegistryReconciler) patchStatusIfChanged(ctx context.Conte
 		for _, condition := range mergedConditions {
 			seen[condition.Type] = struct{}{}
 		}
+		originalTypes := make(map[string]struct{}, len(origStatus.Conditions))
+		for _, condition := range origStatus.Conditions {
+			originalTypes[condition.Type] = struct{}{}
+		}
 		for _, condition := range latest.Status.Conditions {
-			if _, ok := seen[condition.Type]; !ok {
-				mergedConditions = append(mergedConditions, condition)
+			if _, ok := seen[condition.Type]; ok {
+				continue
 			}
+			// Conditions that were present in our original snapshot but are
+			// absent from the desired status were deliberately removed by this
+			// reconcile (e.g. stale CertificateReady), not concurrently added.
+			if _, removedByUs := originalTypes[condition.Type]; removedByUs {
+				continue
+			}
+			mergedConditions = append(mergedConditions, condition)
 		}
 		updated := latest.DeepCopy()
 		updated.Status = *desired.DeepCopy()
@@ -1656,12 +1678,13 @@ func (r *StrimziSchemaRegistryReconciler) handleMTLSSecretRotation(
 		userSecretChanged = true
 	}
 	// Get cluster CA secret
-	err = r.Get(ctx, types.NamespacedName{Name: strimziClusterName + clusterCASuffix,
+	caCertSecretName, _ := r.resolveClusterCASecretNames(ctx, instance, strimziClusterName)
+	err = r.Get(ctx, types.NamespacedName{Name: caCertSecretName,
 		Namespace: instance.Namespace}, CAsecret)
 	if err != nil {
 		logger.Error(err, "Failed to get StrimziSchemaRegistry cluster ca secret.")
 		return ctrl.Result{}, dependencyIfNotFound(err, "cluster CA secret %s/%s not found; waiting for Strimzi to create it",
-			instance.Namespace, strimziClusterName+clusterCASuffix)
+			instance.Namespace, caCertSecretName)
 	}
 	if contentMarkerChanged(curr_secret.Annotations, caInputHashKey, CAVersionKey,
 		caInputDigest(CAsecret, nil), CAsecret.ResourceVersion) {
@@ -1774,10 +1797,11 @@ func (r *StrimziSchemaRegistryReconciler) handleSASLSecretRotation(
 	clusterCASecretChanged := false
 	if auth.NeedsTruststore {
 		CAsecret = &v1.Secret{}
-		if err := r.Get(ctx, types.NamespacedName{Name: strimziClusterName + clusterCASuffix, Namespace: instance.Namespace}, CAsecret); err != nil {
+		caCertSecretName, _ := r.resolveClusterCASecretNames(ctx, instance, strimziClusterName)
+		if err := r.Get(ctx, types.NamespacedName{Name: caCertSecretName, Namespace: instance.Namespace}, CAsecret); err != nil {
 			logger.Error(err, "Failed to get cluster CA secret for SASL_SSL rotation")
 			return ctrl.Result{}, dependencyIfNotFound(err, "cluster CA secret %s/%s not found; waiting for Strimzi to create it",
-				instance.Namespace, strimziClusterName+clusterCASuffix)
+				instance.Namespace, caCertSecretName)
 		}
 		curr_secret := &v1.Secret{}
 		err := r.Get(ctx, types.NamespacedName{Name: instance.Name + jksSecretSuffix, Namespace: instance.Namespace}, curr_secret)
@@ -2731,7 +2755,8 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 	caChanged := false
 	certFound := false
 	keyFound := false
-	err = r.Get(ctx, types.NamespacedName{Name: strimziClusterName + clusterCASuffix, Namespace: instance.Namespace}, caCertSecret)
+	caCertSecretName, caKeySecretName := r.resolveClusterCASecretNames(ctx, instance, strimziClusterName)
+	err = r.Get(ctx, types.NamespacedName{Name: caCertSecretName, Namespace: instance.Namespace}, caCertSecret)
 	switch {
 	case err == nil:
 		certFound = true
@@ -2739,19 +2764,19 @@ func (r *StrimziSchemaRegistryReconciler) handleTLSCertExpiry(
 		// The cluster CA secret is gone: the version cannot be compared, so
 		// only the expiry-based renewal applies this pass.
 		logger.Info("Cluster CA cert secret not found; skipping the CA-version renewal check",
-			"Secret.Name", strimziClusterName+clusterCASuffix)
+			"Secret.Name", caCertSecretName)
 	default:
 		logger.Error(err, "Failed to get cluster CA cert secret for the CA-version renewal check")
 		return ctrl.Result{}, 0, err
 	}
 	if certFound {
-		err = r.Get(ctx, types.NamespacedName{Name: strimziClusterName + clusterCAKeySuffix, Namespace: instance.Namespace}, caKeySecret)
+		err = r.Get(ctx, types.NamespacedName{Name: caKeySecretName, Namespace: instance.Namespace}, caKeySecret)
 		switch {
 		case err == nil:
 			keyFound = true
 		case errors.IsNotFound(err):
 			logger.Info("Cluster CA key secret not found; using the cert version for the CA renewal check",
-				"Secret.Name", strimziClusterName+clusterCAKeySuffix)
+				"Secret.Name", caKeySecretName)
 		default:
 			logger.Error(err, "Failed to get cluster CA key secret for the CA-version renewal check")
 			return ctrl.Result{}, 0, err

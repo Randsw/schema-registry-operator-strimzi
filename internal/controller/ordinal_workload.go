@@ -286,18 +286,19 @@ func (r *StrimziSchemaRegistryReconciler) deleteOrdinalResources(
 		return err
 	}
 
-	if instance.Spec.Certificate != nil {
-		cert := certManagerCertificateForDeletion(instance, ordinal)
-		if err := r.Get(ctx, client.ObjectKey{Name: cert.GetName(), Namespace: cert.GetNamespace()}, cert); err == nil {
-			if _, err := r.ensureManagedBy(instance, cert, "Certificate", ownershipPolicyRejectUnowned); err != nil {
-				return err
-			}
-			if err := r.Delete(ctx, cert); err != nil && !errors.IsNotFound(err) && !meta.IsNoMatchError(err) {
-				return err
-			}
-		} else if err != nil && !errors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+	// Always look for the ordinal Certificate, regardless of the current spec:
+	// disabling spec.certificate or switching topology must clean up the
+	// previously owned Certificate instead of leaking it.
+	cert := certManagerCertificateForDeletion(instance, ordinal)
+	if err := r.Get(ctx, client.ObjectKey{Name: cert.GetName(), Namespace: cert.GetNamespace()}, cert); err == nil {
+		if _, err := r.ensureManagedBy(instance, cert, "Certificate", ownershipPolicyRejectUnowned); err != nil {
 			return err
 		}
+		if err := r.Delete(ctx, cert); err != nil && !errors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+			return err
+		}
+	} else if err != nil && !errors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+		return err
 	}
 
 	for _, name := range []string{ordinalTLSSecretName(instance, ordinal), ordinalDerivedJKSSecretName(instance, ordinal)} {
