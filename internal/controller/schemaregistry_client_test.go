@@ -45,6 +45,7 @@ type fakeSchemaRegistryClient struct {
 	mode      string
 	modeErr   error
 	config    string
+	configErr error
 	putLevels []string
 	putErr    error
 }
@@ -54,7 +55,7 @@ func (f *fakeSchemaRegistryClient) GetMode(context.Context, string, *tls.Config)
 }
 
 func (f *fakeSchemaRegistryClient) GetConfig(context.Context, string, *tls.Config) (string, error) {
-	return f.config, nil
+	return f.config, f.configErr
 }
 
 func (f *fakeSchemaRegistryClient) PutConfig(_ context.Context, _ string, level string, _ *tls.Config) error {
@@ -81,46 +82,85 @@ func TestSchemaRegistryBaseURL(t *testing.T) {
 
 func TestReconcileFunctionalState(t *testing.T) {
 	tests := []struct {
-		name         string
-		client       *fakeSchemaRegistryClient
-		wantReady    metav1.ConditionStatus
-		wantReason   string
-		wantPut      []string
-		wantRechecks bool
+		name              string
+		client            *fakeSchemaRegistryClient
+		wantServingStatus metav1.ConditionStatus
+		wantServingReason string
+		wantConfigStatus  metav1.ConditionStatus
+		wantConfigReason  string
+		wantFailed        bool
+		wantPut           []string
+		wantRecheck       bool
 	}{
 		{
-			name:       "READWRITE with matching config",
-			client:     &fakeSchemaRegistryClient{mode: "READWRITE", config: "FORWARD"},
-			wantReady:  metav1.ConditionTrue,
-			wantReason: "Serving",
+			name:              "READWRITE with matching config",
+			client:            &fakeSchemaRegistryClient{mode: "READWRITE", config: "FORWARD"},
+			wantServingStatus: metav1.ConditionTrue,
+			wantServingReason: "Serving",
+			wantConfigStatus:  metav1.ConditionTrue,
+			wantConfigReason:  "Configured",
+			wantRecheck:       true,
 		},
 		{
-			name:       "READWRITE converges drifted config",
-			client:     &fakeSchemaRegistryClient{mode: "READWRITE", config: "BACKWARD"},
-			wantReady:  metav1.ConditionTrue,
-			wantReason: "Serving",
-			wantPut:    []string{"forward"},
+			name:              "READWRITE converges drifted config",
+			client:            &fakeSchemaRegistryClient{mode: "READWRITE", config: "BACKWARD"},
+			wantServingStatus: metav1.ConditionTrue,
+			wantServingReason: "Serving",
+			wantConfigStatus:  metav1.ConditionTrue,
+			wantConfigReason:  "Configured",
+			wantPut:           []string{"forward"},
+			wantRecheck:       true,
 		},
 		{
-			name:         "READONLY is not serving",
-			client:       &fakeSchemaRegistryClient{mode: "READONLY"},
-			wantReady:    metav1.ConditionFalse,
-			wantReason:   "NotServing",
-			wantRechecks: true,
+			name:              "READONLY is not serving",
+			client:            &fakeSchemaRegistryClient{mode: "READONLY"},
+			wantServingStatus: metav1.ConditionFalse,
+			wantServingReason: "NotServing",
+			wantConfigStatus:  metav1.ConditionUnknown,
+			wantConfigReason:  "NotServing",
+			wantFailed:        true,
+			wantRecheck:       true,
 		},
 		{
-			name:         "unreachable registry",
-			client:       &fakeSchemaRegistryClient{modeErr: errors.New("connection refused")},
-			wantReady:    metav1.ConditionFalse,
-			wantReason:   "ServingCheckFailed",
-			wantRechecks: true,
+			name:              "unreachable registry",
+			client:            &fakeSchemaRegistryClient{modeErr: errors.New("connection refused")},
+			wantServingStatus: metav1.ConditionFalse,
+			wantServingReason: "ServingCheckFailed",
+			wantConfigStatus:  metav1.ConditionUnknown,
+			wantConfigReason:  "ServingUnavailable",
+			wantFailed:        true,
+			wantRecheck:       true,
 		},
 		{
-			name:       "PUT failure does not change Serving",
-			client:     &fakeSchemaRegistryClient{mode: "READWRITE", config: "BACKWARD", putErr: errors.New("boom")},
-			wantReady:  metav1.ConditionTrue,
-			wantReason: "Serving",
-			wantPut:    []string{"forward"},
+			name:              "GetConfig failure marks Configured=False",
+			client:            &fakeSchemaRegistryClient{mode: "READWRITE", configErr: errors.New("boom")},
+			wantServingStatus: metav1.ConditionTrue,
+			wantServingReason: "Serving",
+			wantConfigStatus:  metav1.ConditionFalse,
+			wantConfigReason:  "ConfigCheckFailed",
+			wantFailed:        true,
+			wantRecheck:       true,
+		},
+		{
+			name:              "PUT failure marks Configured=False while Serving stays true",
+			client:            &fakeSchemaRegistryClient{mode: "READWRITE", config: "BACKWARD", putErr: errors.New("boom")},
+			wantServingStatus: metav1.ConditionTrue,
+			wantServingReason: "Serving",
+			wantConfigStatus:  metav1.ConditionFalse,
+			wantConfigReason:  "ConfigUpdateFailed",
+			wantFailed:        true,
+			wantPut:           []string{"forward"},
+			wantRecheck:       true,
+		},
+		{
+			name:              "authenticated endpoint reports Unknown without gating",
+			client:            &fakeSchemaRegistryClient{modeErr: &schemaRegistryHTTPError{status: 401, body: []byte("unauthorized")}},
+			wantServingStatus: metav1.ConditionUnknown,
+			wantServingReason: "ServingCheckUnauthenticated",
+			wantConfigStatus:  metav1.ConditionUnknown,
+			wantConfigReason:  "ConfiguredCheckUnauthenticated",
+			wantFailed:        false,
+			wantRecheck:       false,
 		},
 	}
 
@@ -130,18 +170,29 @@ func TestReconcileFunctionalState(t *testing.T) {
 			inst.Spec.SecureHTTP = false
 			inst.Spec.CompatibilityLevel = "forward"
 			r := &StrimziSchemaRegistryReconciler{SchemaRegistryClient: tc.client}
-			recheck := r.reconcileFunctionalState(context.Background(), inst, logr.Logger{})
-			if recheck != tc.wantRechecks {
-				t.Errorf("reconcileFunctionalState() recheck = %v, want %v", recheck, tc.wantRechecks)
+			outcome := r.reconcileFunctionalState(context.Background(), inst, logr.Logger{})
+			if outcome.Failed != tc.wantFailed {
+				t.Errorf("outcome.Failed = %v, want %v", outcome.Failed, tc.wantFailed)
+			}
+			if (outcome.RecheckAfter > 0) != tc.wantRecheck {
+				t.Errorf("outcome.RecheckAfter = %v, want recheck=%v", outcome.RecheckAfter, tc.wantRecheck)
 			}
 
-			condition := meta.FindStatusCondition(inst.Status.Conditions, "Serving")
-			if condition == nil {
+			serving := meta.FindStatusCondition(inst.Status.Conditions, "Serving")
+			if serving == nil {
 				t.Fatal("expected a Serving condition")
 			}
-			if condition.Status != tc.wantReady || condition.Reason != tc.wantReason {
+			if serving.Status != tc.wantServingStatus || serving.Reason != tc.wantServingReason {
 				t.Errorf("expected Serving=%s/%s, got %s/%s (%s)",
-					tc.wantReady, tc.wantReason, condition.Status, condition.Reason, condition.Message)
+					tc.wantServingStatus, tc.wantServingReason, serving.Status, serving.Reason, serving.Message)
+			}
+			configured := meta.FindStatusCondition(inst.Status.Conditions, "Configured")
+			if configured == nil {
+				t.Fatal("expected a Configured condition")
+			}
+			if configured.Status != tc.wantConfigStatus || configured.Reason != tc.wantConfigReason {
+				t.Errorf("expected Configured=%s/%s, got %s/%s (%s)",
+					tc.wantConfigStatus, tc.wantConfigReason, configured.Status, configured.Reason, configured.Message)
 			}
 			if len(tc.client.putLevels) != len(tc.wantPut) {
 				t.Fatalf("expected PutConfig calls %v, got %v", tc.wantPut, tc.client.putLevels)
@@ -152,6 +203,25 @@ func TestReconcileFunctionalState(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestReconcileFunctionalStateUnsupportedTLSIsUnknown(t *testing.T) {
+	inst := newTestInstance()
+	inst.Spec.SecureHTTP = true
+	inst.Spec.ClientAuth = true
+	r := &StrimziSchemaRegistryReconciler{SchemaRegistryClient: &fakeSchemaRegistryClient{mode: "READWRITE"}}
+	outcome := r.reconcileFunctionalState(context.Background(), inst, logr.Logger{})
+	if outcome.Failed || outcome.RecheckAfter != 0 {
+		t.Fatalf("unsupported REST TLS must not fail or requeue, got %+v", outcome)
+	}
+	serving := meta.FindStatusCondition(inst.Status.Conditions, "Serving")
+	if serving == nil || serving.Status != metav1.ConditionUnknown || serving.Reason != "ServingCheckUnsupported" {
+		t.Fatalf("expected Serving=Unknown/ServingCheckUnsupported, got %+v", serving)
+	}
+	configured := meta.FindStatusCondition(inst.Status.Conditions, "Configured")
+	if configured == nil || configured.Status != metav1.ConditionUnknown || configured.Reason != "ConfiguredCheckUnsupported" {
+		t.Fatalf("expected Configured=Unknown/ConfiguredCheckUnsupported, got %+v", configured)
 	}
 }
 
@@ -310,8 +380,8 @@ func TestReconcileServingSuccessKeepsReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected reconcile error: %v", err)
 	}
-	if result.RequeueAfter != 0 {
-		t.Errorf("expected no requeue when serving succeeds, got %v", result.RequeueAfter)
+	if result.RequeueAfter <= 0 {
+		t.Errorf("expected periodic compatibility drift recheck after a successful REST check, got %v", result.RequeueAfter)
 	}
 	stored := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
 	if err := f.r.Get(ctx, types.NamespacedName{Name: f.inst.Name, Namespace: f.inst.Namespace}, stored); err != nil {
