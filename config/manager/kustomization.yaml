@@ -5,4 +5,8 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 images:
 - name: controller
-  newName: github.com/randsw/strimzi-schema-registry-operator
+  # Default installation must reference the published GHCR repository and an
+  # immutable release tag matching Chart.yaml appVersion. Release automation
+  # (see .releaserc.yaml) updates newTag on every stable release.
+  newName: ghcr.io/randsw/strimzi-schema-registry-operator
+  newTag: 1.26.0
