@@ -1,3 +1,9 @@
+## [1.26.5](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.26.4...1.26.5) (2026-12-24)
+
+### ⏩ Performance
+
+* shard mutation testing across parallel CI jobs ([#412](https://github.com/Randsw/schema-registry-operator-strimzi/issues/412)) ([7a2831e](https://github.com/Randsw/schema-registry-operator-strimzi/commit/7a2831ecb8b66f933dafbd99921775d892d3d41f))
+
 ## [1.26.4](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.26.3...1.26.4) (2026-12-24)
 
 ### ⏩ Performance
