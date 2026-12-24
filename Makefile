@@ -216,12 +216,14 @@ test-stress: envtest ginkgo ## Repeat the controller suite to expose ordering/ra
 		$(GINKGO) -repeat=3 -timeout=30m ./internal/controller
 
 # Mutation testing validates assertion strength rather than line coverage.
-# Run nightly by .github/workflows/mutation.yaml; not part of the PR gate
-# because a full run executes the controller suite once per surviving mutant.
+# Run nightly by .github/workflows/mutation.yaml; not part of the PR gate.
+# --test-selection maps which tests execute each mutated line and runs only
+# those tests (instead of the whole 35s envtest suite for every mutant), and
+# the bounded timeout keeps a hanging mutant from consuming the nightly budget.
 .PHONY: test-mutation
 test-mutation: envtest gremlins ## Run gremlins mutation testing on internal/controller.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
-		$(GREMLINS) unleash --workers 4 --timeout-coefficient 10 --threshold-efficacy $(MUTATION_EFFICACY_THRESHOLD) ./internal/controller
+		$(GREMLINS) unleash --test-selection --workers 4 --timeout-coefficient 2 --timeout-min 30s --timeout-max 1m --threshold-efficacy $(MUTATION_EFFICACY_THRESHOLD) ./internal/controller
 
 # Run the envtest controller suite verbosely (the integration tests against
 # a local Kubernetes API server; NOT the kind-cluster e2e tests, which are
