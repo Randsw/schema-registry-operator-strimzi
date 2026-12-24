@@ -883,3 +883,36 @@ func TestHelmChartWorkflowVerifiesImageBeforePublishing(t *testing.T) {
 		}
 	}
 }
+
+// TestMutationWorkflowUsesTestSelectionAndBoundedTimeouts guards the nightly
+// mutation job budget: without --test-selection each of the ~1000 mutants
+// re-runs the full envtest-backed controller suite (~30s each), exceeding two
+// hours and exhausting the runner before a verdict; the bounded timeout stops
+// a hanging mutant from consuming the whole nightly budget too.
+func TestMutationWorkflowUsesTestSelectionAndBoundedTimeouts(t *testing.T) {
+	makefile, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
+	if err != nil {
+		t.Fatalf("failed to read Makefile: %v", err)
+	}
+	text := string(makefile)
+	for _, want := range []string{
+		"$(GREMLINS) unleash --test-selection",
+		"--timeout-coefficient 2",
+		"--timeout-max 1m",
+		"--threshold-efficacy $(MUTATION_EFFICACY_THRESHOLD)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("Makefile test-mutation target is missing %q", want)
+		}
+	}
+	workflow, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "mutation.yaml"))
+	if err != nil {
+		t.Fatalf("failed to read mutation.yaml: %v", err)
+	}
+	if strings.Contains(string(workflow), "timeout-minutes: 180") {
+		t.Error("mutation workflow timeout must stay below the old 180-minute budget now that test-selection bounds the run")
+	}
+	if !strings.Contains(string(workflow), "timeout-minutes: 90") {
+		t.Error("mutation workflow must keep a 90-minute timeout guard")
+	}
+}
