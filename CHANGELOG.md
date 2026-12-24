@@ -1,3 +1,19 @@
+## [1.26.4](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.26.3...1.26.4) (2026-12-24)
+
+### ⏩ Performance
+
+* speed up mutation testing with test selection and bounded timeouts ([#411](https://github.com/Randsw/schema-registry-operator-strimzi/issues/411)) ([f5b1118](https://github.com/Randsw/schema-registry-operator-strimzi/commit/f5b1118088f6a78625806e1fb2ccd15cf2656e23))
+
+### 📔 Docs
+
+* document phase 2 and 3 behavior and harden chart CRD test ([#409](https://github.com/Randsw/schema-registry-operator-strimzi/issues/409)) ([f893310](https://github.com/Randsw/schema-registry-operator-strimzi/commit/f893310a45110ce98e2891d7ad69f349589b771f))
+* Remove old docs ([981f1bb](https://github.com/Randsw/schema-registry-operator-strimzi/commit/981f1bba02e9a42822bcf4f187c6a292bf57575c))
+* Update docs ([acd1b76](https://github.com/Randsw/schema-registry-operator-strimzi/commit/acd1b761e9da21f4d2635f42be2db4ad5a287fba))
+
+### 🧪 Tests
+
+* phase 5 remaining test-quality and e2e expansion ([#410](https://github.com/Randsw/schema-registry-operator-strimzi/issues/410)) ([599889d](https://github.com/Randsw/schema-registry-operator-strimzi/commit/599889da53ec63b3f6583eee5ee72f5cb05e9812))
+
 ## [1.26.3](https://github.com/Randsw/schema-registry-operator-strimzi/compare/1.26.2...1.26.3) (2026-12-23)
 
 ### 🛠 Fixes
