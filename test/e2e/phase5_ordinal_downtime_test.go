@@ -16,6 +16,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -233,15 +234,23 @@ var _ = Describe("StrimziSchemaRegistry e2e multi-ordinal continuous traffic", O
 
 		if scenario.SecurityProtocol == "SASL_SSL" || scenario.SecurityProtocol == "SASL_PLAINTEXT" {
 			By("rotating SCRAM credentials across ordinals under continuous reads")
-			beforeVersions := map[int]string{}
-			for i := 0; i < replicaCount; i++ {
-				dep := &appsv1.Deployment{}
-				Expect(k8sClient.Get(ctx, types.NamespacedName{
-					Name: fmt.Sprintf("%s-%d", fixture.Name, i), Namespace: scenario.Namespace,
-				}, dep)).To(Succeed())
-				beforeVersions[i] = dep.Spec.Template.Annotations[saslUserVersionAnnotationKey]
-			}
-			bumpSecretData(ctx, fixture.Name, "e2e_phase5_rotation_marker")
+			oldSecret := waitForSecretWithKey(ctx, fixture.Name, "sasl.jaas.config")
+			oldVersion := oldSecret.ResourceVersion
+			oldPassword := string(oldSecret.Data["password"])
+			Expect(k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Name: fixture.Name, Namespace: scenario.Namespace,
+			}})).To(Succeed())
+
+			var newSecret *corev1.Secret
+			Eventually(func(g Gomega) {
+				current := &corev1.Secret{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: fixture.Name, Namespace: scenario.Namespace}, current)).To(Succeed())
+				g.Expect(current.ResourceVersion).NotTo(Equal(oldVersion))
+				g.Expect(string(current.Data["password"])).NotTo(BeEmpty())
+				g.Expect(string(current.Data["password"])).NotTo(Equal(oldPassword))
+				newSecret = current
+			}, statusTimeout, 2*time.Second).Should(Succeed(), "Strimzi did not recreate rotated SCRAM credentials")
+
 			for i := 0; i < replicaCount; i++ {
 				ordinal := i
 				Eventually(func(g Gomega) {
@@ -249,9 +258,10 @@ var _ = Describe("StrimziSchemaRegistry e2e multi-ordinal continuous traffic", O
 					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
 						Name: fmt.Sprintf("%s-%d", fixture.Name, ordinal), Namespace: scenario.Namespace,
 					}, dep)).To(Succeed())
-					g.Expect(dep.Spec.Template.Annotations[saslUserVersionAnnotationKey]).NotTo(BeEmpty())
-					g.Expect(dep.Spec.Template.Annotations[saslUserVersionAnnotationKey]).NotTo(Equal(beforeVersions[ordinal]))
-				}, statusTimeout, 2*time.Second).Should(Succeed(), "ordinal %d did not record the rotated SASL secret version", i)
+					g.Expect(dep.Spec.Template.Annotations).To(
+						HaveKeyWithValue(saslUserVersionAnnotationKey, newSecret.ResourceVersion),
+						"ordinal %d did not record the rotated SASL secret version", ordinal)
+				}, statusTimeout, 2*time.Second).Should(Succeed())
 				waitForOrdinalRollout(ctx, fixture.Name, i)
 			}
 			fixture.waitReady(ctx)
