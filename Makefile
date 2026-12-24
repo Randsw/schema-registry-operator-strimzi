@@ -218,12 +218,25 @@ test-stress: envtest ginkgo ## Repeat the controller suite to expose ordering/ra
 # Mutation testing validates assertion strength rather than line coverage.
 # Run nightly by .github/workflows/mutation.yaml; not part of the PR gate.
 # --test-selection maps which tests execute each mutated line and runs only
-# those tests (instead of the whole 35s envtest suite for every mutant), and
-# the bounded timeout keeps a hanging mutant from consuming the nightly budget.
+# those tests (instead of the whole envtest suite for every mutant), and the
+# bounded timeout keeps a hanging mutant from consuming the nightly budget.
+# The workflow splits source files into parallel shards and gates on the
+# combined efficacy; the local default runs every file as one shard.
+MUTATION_SHARD_INDEX ?= 0
+MUTATION_SHARD_TOTAL ?= 1
+MUTATION_REPORT ?=
+
 .PHONY: test-mutation
 test-mutation: envtest gremlins ## Run gremlins mutation testing on internal/controller.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
-		$(GREMLINS) unleash --test-selection --workers 4 --timeout-coefficient 2 --timeout-min 30s --timeout-max 1m --threshold-efficacy $(MUTATION_EFFICACY_THRESHOLD) ./internal/controller
+		GREMLINS="$(GREMLINS)" ./hack/mutation-shard.sh "$(MUTATION_SHARD_INDEX)" "$(MUTATION_SHARD_TOTAL)" "$(MUTATION_EFFICACY_THRESHOLD)" "$(MUTATION_REPORT)"
+
+# Combine the reports uploaded by the mutation workflow's parallel shards and
+# apply the same efficacy gate as a single local run.
+.PHONY: mutation-efficacy-gate
+mutation-efficacy-gate: ## Gate combined mutation reports listed in MUTATION_REPORTS.
+	@test -n "$(MUTATION_REPORTS)" || { echo "MUTATION_REPORTS is required"; exit 2; }
+	./hack/mutation-efficacy.sh "$(MUTATION_SHARD_TOTAL)" "$(MUTATION_EFFICACY_THRESHOLD)" $(MUTATION_REPORTS)
 
 # Run the envtest controller suite verbosely (the integration tests against
 # a local Kubernetes API server; NOT the kind-cluster e2e tests, which are

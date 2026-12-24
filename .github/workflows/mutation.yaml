@@ -2,9 +2,9 @@ name: Mutation Tests
 # Nightly mutation testing on the reconciliation core.
 # Line coverage can hide weak assertions; gremlins mutates the code and fails
 # when efficacy drops below the mutation threshold in the Makefile. The job is
-# intentionally outside the PR gate: a full run executes the envtest-backed
-# controller suite once per mutant and takes far longer than a pull-request
-# check should.
+# intentionally outside the PR gate: even with per-mutant test selection and
+# bounded timeouts, the full envtest-backed run is split into parallel file
+# shards so it stays comfortably within the job budget.
 on:
   schedule:
     - cron: '17 3 * * *'
@@ -18,9 +18,13 @@ env:
 
 jobs:
   mutation:
-    name: Gremlins (internal/controller)
+    name: Gremlins shard ${{ matrix.shard }}/3
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
     steps:
       - name: Check out code into the Go module directory
         uses: actions/checkout@v7
@@ -31,5 +35,38 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
         id: go
-      - name: Run mutation tests
-        run: make test-mutation
+      - name: Run mutation tests (shard ${{ matrix.shard }})
+        run: >-
+          make test-mutation
+          MUTATION_SHARD_INDEX=${{ matrix.shard }}
+          MUTATION_SHARD_TOTAL=3
+          MUTATION_EFFICACY_THRESHOLD=0
+          MUTATION_REPORT=mutation-shard-${{ matrix.shard }}.json
+      - name: Upload mutation report
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutation-shard-${{ matrix.shard }}
+          path: mutation-shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+
+  efficacy:
+    name: Mutation efficacy gate
+    needs: mutation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out code into the Go module directory
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - name: Download shard reports
+        uses: actions/download-artifact@v7
+        with:
+          pattern: mutation-shard-*
+          path: reports
+          merge-multiple: true
+      - name: Enforce combined efficacy threshold
+        run: >-
+          make mutation-efficacy-gate
+          MUTATION_SHARD_TOTAL=3
+          MUTATION_REPORTS="reports/mutation-shard-*.json"
