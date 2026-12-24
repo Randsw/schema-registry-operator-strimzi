@@ -28,7 +28,7 @@ It is an application that resides outside your Kafka cluster and handles the dis
 
 Confluent Schema Registry well integrated with Confluent Platform and Confluent Cloud. But not with Strimzi.
 
-One of the instruments that integrates Confluent Schema Registry with a Strimzi Kafka cluster is [strimzi-registry-operator](https://github.com/lsst-sqre/strimzi-registry-operator). However, unfortunately, it is no longer maintained (the last commit was on Dec 21, 2022) and has several issues, like broken Kubernetes RBAC and only HTTP access to the Schema Registry REST API endpoint. Therefore I decided to rewrite it, focusing on using the Operator SDK in Golang and add some missing functionality.
+One of the instruments that integrates Confluent Schema Registry with a Strimzi Kafka cluster is [strimzi-registry-operator](https://github.com/lsst-sqre/strimzi-registry-operator). ~~However, unfortunately, it is no longer maintained (the last commit was on Dec 21, 2022) and has several issues, like broken Kubernetes RBAC and only HTTP access to the Schema Registry REST API endpoint.~~ (Work continued in 2025). Therefore I decided to rewrite it, focusing on using the Operator SDK in Golang and add some missing functionality.
 
 ## 2. Overview
 
