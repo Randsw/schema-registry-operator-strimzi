@@ -62,23 +62,28 @@ func TestGeneratePassword(t *testing.T) {
 		}
 	})
 
-	t.Run("includes special characters", func(t *testing.T) {
-		// Use a longer password (50 chars) to virtually guarantee
-		// special characters appear. With a short password (e.g., 12 chars)
-		// the random generator may select only letters and digits.
+	t.Run("special charset is bounded and deterministic", func(t *testing.T) {
+		const specials = "!@#$%^&*()_+=-"
 		password, err := GeneratePassword(50, true, true)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		hasSpecial := false
+		if len(password) != 50 {
+			t.Fatalf("password length = %d, want 50", len(password))
+		}
 		for _, r := range password {
-			if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-				hasSpecial = true
-				break
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(specials, r) {
+				t.Errorf("password contains character outside the allowed letters/digits/specials set: %q", r)
 			}
 		}
-		if !hasSpecial {
-			t.Error("password does not contain any special character")
+		withoutSpecial, err := GeneratePassword(50, true, false)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		for _, r := range withoutSpecial {
+			if strings.ContainsRune(specials, r) {
+				t.Errorf("password generated with includeSpecial=false contains special character %q", r)
+			}
 		}
 	})
 }

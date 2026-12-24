@@ -152,9 +152,16 @@ COVERAGE_THRESHOLD ?= 85.0
 CONTROLLER_COVERAGE_THRESHOLD ?= 85.0
 CERTPROCESSOR_COVERAGE_THRESHOLD ?= 82.0
 
-# Per-function floor for the entry-point Reconcile function (currently ~88.5%)
+# Per-function floor for the entry-point Reconcile function (currently ~86.8%)
 # so moving logic into stages cannot silently leave the coordinator untested.
 RECONCILE_FUNCTION_COVERAGE_THRESHOLD ?= 85.0
+# Targeted per-function floors for the ordinal rollout and cert-manager
+# orchestration coordinators (Phase 4/5). They keep external-client fault paths
+# and orchestration branching covered independently of the package average.
+ORDINAL_INPUTS_FUNCTION_COVERAGE_THRESHOLD ?= 50.0
+CONVERGE_ORDINAL_FUNCTION_COVERAGE_THRESHOLD ?= 60.0
+RECONCILE_CERTIFICATE_FUNCTION_COVERAGE_THRESHOLD ?= 75.0
+SETUP_MANAGER_FUNCTION_COVERAGE_THRESHOLD ?= 60.0
 
 # Mutation efficacy floor for the nightly gremlins run.
 MUTATION_EFFICACY_THRESHOLD ?= 70
@@ -171,6 +178,10 @@ test: manifests generate fmt vet envtest ## Run tests and enforce the filtered c
 	./hack/coverage-gate.sh --package internal/controller cover.out $(CONTROLLER_COVERAGE_THRESHOLD)
 	./hack/coverage-gate.sh --package certProcessor cover.out $(CERTPROCESSOR_COVERAGE_THRESHOLD)
 	./hack/function-coverage-gate.sh Reconcile cover.out $(RECONCILE_FUNCTION_COVERAGE_THRESHOLD)
+	./hack/function-coverage-gate.sh prepareOrdinalWorkloadInputs cover.out $(ORDINAL_INPUTS_FUNCTION_COVERAGE_THRESHOLD)
+	./hack/function-coverage-gate.sh convergeOrdinalWorkload cover.out $(CONVERGE_ORDINAL_FUNCTION_COVERAGE_THRESHOLD)
+	./hack/function-coverage-gate.sh reconcileCertificateResource cover.out $(RECONCILE_CERTIFICATE_FUNCTION_COVERAGE_THRESHOLD)
+	./hack/function-coverage-gate.sh SetupWithManager cover.out $(SETUP_MANAGER_FUNCTION_COVERAGE_THRESHOLD)
 
 # Run the envtest/unit suite against the minimum supported Kubernetes version
 # (the 1.32 floor) so controller-runtime/client-go compatibility across the
