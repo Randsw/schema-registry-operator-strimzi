@@ -30,6 +30,9 @@ import (
 // REST checks so Serving is evaluated and the live compatibility level is
 // converged by default, while still allowing an explicit opt-out.
 func TestRestChecksEnabledByDefault(t *testing.T) {
+	if !helmAvailable(t) {
+		t.Skip("helm not installed; skipping Helm rendering test")
+	}
 	root := repoRoot(t)
 	data, err := os.ReadFile(filepath.Join(root, "helm-chart", "ssr-operator", "values.yaml"))
 	if err != nil {

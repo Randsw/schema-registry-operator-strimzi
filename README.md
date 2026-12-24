@@ -1051,7 +1051,11 @@ installing the CR and operator before the Kafka cluster exists (asserting
 `DependencyNotReady` and later convergence); and a namespace-wide default-deny
 NetworkPolicy with a non-kube-dns cluster DNS backend. The SASL_SSL matrix job
 also exercises an insufficient-ACL KafkaUser (asserting `Serving=False` and
-recovery after repairing the ACLs).
+recovery after repairing the ACLs). Phase 5 coverage adds upgrade preservation
+with legacy no-op finalizer removal and unchanged Deployment/TLS Secret,
+multi-ordinal continuous-traffic rollouts for image changes, cluster CA
+rotation and SCRAM credential rotation, plus per-ordinal cert-manager
+certificate renewal under continuous reads.
 
 To run a single scenario locally against an existing kind cluster:
 

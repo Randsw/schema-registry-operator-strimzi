@@ -32,13 +32,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-// TestRapidGenerationChurnSingleRollout covers generation churn: five
-// successive CR spec updates arriving before the
-// workqueue processes the request collapse into a single Deployment rollout
-// against the final spec. The workqueue's coalescing is simulated by updating
-// the CR five times and reconciling once; the spec hash then guarantees no
-// further Deployment write on the next pass.
-func TestRapidGenerationChurnSingleRollout(t *testing.T) {
+// TestDirectReconcileAppliesLatestSpecOnceAfterChurn describes direct-call
+// semantics, not workqueue coalescing: five successive CR spec updates are
+// made while Reconcile is not called, then a single direct Reconcile applies
+// only the latest spec in one Deployment rollout. The spec hash then
+// guarantees no further Deployment write on the next pass.
+func TestDirectReconcileAppliesLatestSpecOnceAfterChurn(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = strimziregistryoperatorv1beta1.AddToScheme(scheme)
 	_ = kafka.AddToScheme(scheme)
@@ -77,7 +76,7 @@ func TestRapidGenerationChurnSingleRollout(t *testing.T) {
 	}
 	stableResourceVersion := created.ResourceVersion
 
-	logStep("applying five rapid spec updates without reconciling in between")
+	logStep("applying five rapid spec updates without calling Reconcile in between")
 	levels := []string{"forward", "full", "none", "backward_transitive", "forward_transitive"}
 	for _, level := range levels {
 		current := &strimziregistryoperatorv1beta1.StrimziSchemaRegistry{}
@@ -90,7 +89,7 @@ func TestRapidGenerationChurnSingleRollout(t *testing.T) {
 		}
 	}
 
-	logStep("reconciling once: the Deployment must receive the final spec exactly once")
+	logStep("reconciling directly once: the Deployment must receive the final spec exactly once")
 	result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	if err != nil {
 		t.Fatalf("reconcile after the churn failed: %v", err)
