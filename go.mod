@@ -8,7 +8,7 @@ require (
 	github.com/onsi/gomega v1.47.4
 	github.com/pavlo-v-chernykh/keystore-go/v4 v4.6.0
 	github.com/prometheus/client_golang v1.25.0
-	github.com/prometheus/common v0.74.0
+	github.com/prometheus/common v0.75.0
 	github.com/strimzi/go v0.13.0
 	go.uber.org/zap v1.28.0
 	golang.org/x/time v0.16.0
